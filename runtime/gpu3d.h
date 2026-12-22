@@ -19,6 +19,7 @@ typedef struct {
     uint32_t attr, teximg, pltt;
     int translucent;
     float ymin, ymax;
+    int sm;                  /* smooth models: its number as the game sent it (smooth3d.h), 0 none; v[] may be cut by the screen, that isn't */
 } Poly;
 
 /* One frame to render: polygons sorted like the hardware draws them
@@ -27,6 +28,7 @@ typedef struct {
     const Poly* const* order;
     int n, n_opaque;
     int wbuf;                /* depth from w instead of z */
+    int sm_bank;             /* ...in this list */
     int width;               /* DS pixels across: 256, or more for widescreen (x of the vertices: 0..width) */
 } Frame3D;
 

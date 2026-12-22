@@ -42,6 +42,14 @@ static void thread_b(void* arg) {
     }
 }
 static void gx(int x, int y, int z) { R32(0x0400048C) = (u32)(x & 0xFFFF) | (u32)y << 16; R32(0x0400048C) = (u32)(z & 0xFFFF); }
+#ifdef MODELS
+#include "models.h"                       /* made by run.py: { port, value } pairs */
+static void draw(u32 f) {
+    (void)f;
+    for (u32 i = 0; i < sizeof MODEL / sizeof MODEL[0]; i++) R32(0x04000400 + MODEL[i][0]) = MODEL[i][1];
+    R32(0x04000540) = 2;
+}
+#else
 static void draw(u32 f) {
     R32(0x04000580) = 0 | 0 << 8 | 255 << 16 | 191u << 24;   /* viewport */
     for (int m = 0; m < 3; m++) { R32(0x04000440) = (u32)m; R32(0x04000454) = 0; }
@@ -54,6 +62,7 @@ static void draw(u32 f) {
     R32(0x04000504) = 0;
     R32(0x04000540) = 0;                                      /* swap */
 }
+#endif
 void main9(void) {
     OUT[0] = 0x39515144;
     OUT[1] = fib(15);

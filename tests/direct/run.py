@@ -54,10 +54,62 @@ def blz(data):
     return bytes(out) + b"\xff" * pad + struct.pack("<II", (8 + pad) << 24 | enc, n - enc)
 
 
-def make_rom(path, high, overlay, naming=False):
+def models():
+    """A low-polygon ball (normals sent), a bent limb (cel-shaded, none sent), a box (one normal a side) on a plain floor."""
+    from math import cos, pi, sin
+    out = []
+    w = lambda port, v: out.append((port, v & 0xFFFFFFFF))
+    fx = lambda v: int(round(v * 4096))
+    def matrix(mode, m):
+        w(0x40, mode)
+        for v in m:
+            w(0x58, fx(v))
+    f = 1.8                                                     # (perspective: near 1, far 30)
+    matrix(0, [f * .75, 0, 0, 0, 0, f, 0, 0, 0, 0, -31 / 29, -1, 0, 0, -60 / 29, 0])
+    w(0x180, 0 | 0 << 8 | 255 << 16 | 191 << 24)
+    rot = lambda ax, ay, t: [cos(ay), sin(ax) * sin(ay), -cos(ax) * sin(ay), 0, 0, cos(ax), sin(ax), 0, sin(ay), -sin(ax) * cos(ay), cos(ax) * cos(ay), 0, *t, 1]
+    n10 = lambda n: sum((int(max(-512, min(511, round(c * 511)))) & 1023) << 10 * i for i, c in enumerate(n))
+    def vtx(p):
+        w(0x8C, (fx(p[0]) & 0xFFFF) | (fx(p[1]) & 0xFFFF) << 16); w(0x8C, fx(p[2]) & 0xFFFF)
+    matrix(2, rot(0, 0, (0, 0, 0)))
+    w(0xC8, n10((-.4, -.6, -.7))); w(0xCC, 0x7FFF)
+    w(0xC0, (20 | 14 << 5 | 8 << 10) | (9 | 8 << 5 | 10 << 10) << 16); w(0xC4, 0)
+    # the ball
+    matrix(2, rot(.35, .3, (-1.6, .3, -6)))
+    w(0xA4, 0x1F0081 | 5 << 24); w(0x100, 1)
+    N, M = 6, 4
+    ball = lambda i, j: (sin(pi * j / M) * cos(2 * pi * (i % N) / N), cos(pi * j / M), sin(pi * j / M) * sin(2 * pi * (i % N) / N))
+    for j in range(M):
+        for i in range(N):
+            for a, b in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)):
+                p = ball(a, b); w(0x84, n10(p)); vtx(p)
+    # the limb
+    matrix(2, rot(.1, .3, (.5, 0, -6)))
+    w(0xA4, 0x1F00A0 | 9 << 24); w(0x100, 1); w(0x80, 25 | 18 << 5 | 12 << 10)
+    ring = lambda i, y: ((.38 if abs(y) < 1 else .22) * cos(2 * pi * (i % 5) / 5) + .35 * (1 - y * y), y, (.38 if abs(y) < 1 else .22) * sin(2 * pi * (i % 5) / 5))
+    ys = [1.3, .5, -.4, -1.3]
+    for y0, y1 in zip(ys, ys[1:]):
+        for i in range(5):
+            for a, y in ((i, y0), (i + 1, y0), (i + 1, y1), (i, y1)):
+                vtx(ring(a, y))
+    # the box, part of it off the screen's right edge
+    matrix(2, rot(.5, .7, (2.6, .2, -6)))
+    w(0xA4, 0x1F0081 | 13 << 24); w(0x100, 1)
+    for ax in range(3):
+        for s in (-1, 1):
+            n = [0, 0, 0]; n[ax] = s
+            w(0x84, n10(n))
+            for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                p = [0, 0, 0]; p[ax] = .7 * s; p[(ax + 1) % 3] = .7 * u * s; p[(ax + 2) % 3] = .7 * v; vtx(p)
+    w(0x104, 0)
+    return "static const u32 MODEL[][2] = {" + ",".join(f"{{{a},{v}u}}" for a, v in out) + "};\n"
+
+
+def make_rom(path, high, overlay, naming=False, model=False):
     d = tempfile.mkdtemp(prefix="direct_")
+    open(f"{d}/models.h", "w").write(models())
     h = ["-DHIGH"] if high else []
-    sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
+    sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), *(["-DMODELS"] if model else []), f"-I{d}", "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
     open(f"{d}/l.ld", "w").write(LD)
     sh("ld.lld", "-T", f"{d}/l.ld", f"{d}/s.o", f"{d}/a.o", "-o", f"{d}/a.elf")
@@ -84,7 +136,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:]); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], "models" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok
@@ -127,6 +179,8 @@ def main():
                          "int main(void) { return !(rom_blz_size(in, sizeof in) == sizeof want && rom_blz_unpack(in, sizeof in, out, sizeof out) && !memcmp(out, want, sizeof out)); }\n")
     sh("gcc", "-w", "-fsanitize=address,undefined", f"-I{ROOT}/runtime", src, f"{ROOT}/runtime/romscan.c", "-o", f"{d}/b")
     check("overlay unpacking", subprocess.run([f"{d}/b"]).returncode, 0)
+    sh("gcc", "-O2", "-fsigned-char", "-ffp-contract=off", f"-I{ROOT}/runtime", f"{HERE}/smooth.c", f"{ROOT}/runtime/smooth3d.c", "-o", f"{d}/s", "-lm")
+    ok &= subprocess.run([f"{d}/s"]).returncode == 0
     return 0 if ok else 1
 
 

@@ -1,0 +1,29 @@
+/* Smooth models (Enhanced; Graphics > Smooth models): the DS's low-polygon models drawn rounder.
+ *
+ * The geometry engine notes every polygon as the game sent it (before culling and clipping): its corners in the space
+ * the lighting works in, and the normals sent with them. Each triangle is then drawn as many small ones, curved by the
+ * normals at its corners (Phong tessellation, Boubekeur and Alexa 2008): outlines and folds get round, and textures and
+ * colours stay where they were. The game itself never sees it.
+ *
+ * No holes: what happens along an edge depends only on its two end points, and each point has one normal for every
+ * polygon that meets there. Where the normals there disagree (a box's corner), or a polygon without them joins in (the
+ * scenery), the point is "hard": it doesn't curve anything, so sharp things stay sharp and joints stay closed. */
+#pragma once
+#include <stdint.h>
+
+extern int g_smooth_models;               /* the setting */
+#define SMOOTH_MAX_LEVEL 5
+
+typedef struct { float eye[3], n[3], at[5]; int sent; } SmCorner;   /* at: colour (0..31), texel; sent: a normal came with it */
+
+/* gpu3d.c, as polygons arrive. bank: 0 or 1, the list being filled */
+void smooth_clear(int bank);
+int smooth_note(int bank, const SmCorner* c, int nverts, uint32_t attr, const int32_t proj[16], const uint32_t viewport[6]);   /* its number + 1 (0: none left) */
+void smooth_prepare(int bank);            /* a list is about to be drawn: the points' normals */
+
+/* Polygon number id, whole (not cut by the screen), as small triangles, level * level for each of its one or two that curve:
+ * how many vertices (three each), 0 if nothing of it curves (draw it as it is). pos: clip x, y, z, w as gl_render.c sends
+ * them; at: as SmCorner; bary: the weights of the big triangle's corners; ext: which of its edges are the polygon's. */
+typedef struct { float pos[4], at[5], bary[3]; int ext; } SmVtx;
+#define SMOOTH_MAX_VTX (2 * 3 * SMOOTH_MAX_LEVEL * SMOOTH_MAX_LEVEL)
+int smooth_polygon(int bank, int id, int level, float half_w, float side, SmVtx* out);

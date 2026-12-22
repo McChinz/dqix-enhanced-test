@@ -25,6 +25,7 @@ static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &
 static double ms_now(void) { return 0; }
 #endif
 
+#include "smooth3d.h"
 typedef int32_t s32; typedef uint32_t u32; typedef int64_t s64; typedef uint64_t u64;
 typedef int16_t s16; typedef uint16_t u16; typedef uint8_t u8;
 
@@ -53,6 +54,7 @@ typedef struct {
     u32 vtop, vbot;
     s32 ytop, ybot, xtop, xbot;
     u32 sortkey;
+    int sm;                /* smooth models: its number (smooth3d.h), 0 none */
     int hidden;            /* drawn under a hidden tag (g_gx_hide): left out of the picture only */
     int ui_moved;          /* dynamic widescreen: how far a window moves right, DS pixels (ui_shift_classify) */
     int ui_dy;             /* ...and up (a battle message too wide to clear the panels: above them) */
@@ -145,7 +147,10 @@ static s32 postest[4];
 static s16 vectest[3];
 
 static Vtx tmp_vtx[4];
+static SmCorner tmp_sm[4];              /* smooth models: the same corners before projection, their normals (apart: Vtx is in the snapshots' files) */
 static u32 vtx_num, vtx_in_poly, consecutive;
+static int normal_sent;                 /* a normal since the last BEGIN_VTXS */
+static int sm_id;                       /* smooth models: the polygon being submitted */
 static HPoly* last_strip;
 static u32 n_opaque;
 
@@ -368,7 +373,7 @@ static void wide_submit(int nverts, int facing) {
     HPoly* p = &wcur_pram[n_wpoly++];
     memset(p, 0, sizeof *p);
     p->attr = cur_poly_attr; p->texparam = tex_param; p->texpal = tex_pal;
-    p->facing = facing;
+    p->facing = facing; p->sm = stretch || edge_panel || (n != nverts && !widen) ? 0 : sm_id;
     p->hidden = (g_gx_hide && (poly_tag(tex_param) & g_gx_hide) != 0) || g_newobj_hide;
     u32 texfmt = (tex_param >> 26) & 7, polyalpha = (cur_poly_attr >> 16) & 0x1F;
     p->translucent = (texfmt == 1 || texfmt == 6) || (polyalpha > 0 && polyalpha < 31);
@@ -409,7 +414,14 @@ static void wide_submit(int nverts, int facing) {
 }
 
 /* ---------------------------------------------------------------- polygon setup */
+static int smooth_on(void) { return g_smooth_models && g_renderer3d; }
 static void submit_polygon(void) {
+    sm_id = 0;
+    if (smooth_on()) {                                            /* before culling: the back's polygons shape the outline too */
+        SmCorner sc[4]; int sn = (poly_mode & 1) ? 4 : 3;
+        for (int i = 0; i < sn; i++) sc[i] = tmp_sm[i];
+        sm_id = smooth_note((int)cur_bank, sc, sn, cur_poly_attr, m_proj, viewport);
+    }
     Vtx cv[10];
     Vtx* reused[2] = { 0, 0 };
     int clipstart = 0, lastpolyverts = 0;
@@ -488,7 +500,8 @@ static void submit_polygon(void) {
     HPoly* p = &cur_pram[n_poly++];
     memset(p, 0, sizeof *p);
     p->attr = cur_poly_attr; p->texparam = tex_param; p->texpal = tex_pal;
-    p->facing = facing;
+    p->facing = facing; p->sm = sm_id;
+    if (nverts != ((poly_mode & 1) ? 4 : 3) && !(viewport[0] == 0 && viewport[4] == 256)) p->sm = 0;   /* (cut by a small picture's edge: must stay cut) */
     p->hidden = (g_gx_hide && (poly_tag(tex_param) & g_gx_hide) != 0) || g_newobj_hide;
     u32 texfmt = (tex_param >> 26) & 7, polyalpha = (cur_poly_attr >> 16) & 0x1F;
     p->translucent = (texfmt == 1 || texfmt == 6) || (polyalpha > 0 && polyalpha < 31);
@@ -555,6 +568,16 @@ static void submit_vertex(void) {
         t->tex[1] = (s16)(((vx * m_tex[1] + vy * m_tex[5] + vz * m_tex[9]) >> 24) + raw_tex[1]);
     } else { t->tex[0] = tex_coords[0]; t->tex[1] = tex_coords[1]; }
     t->clipped = 0;
+    if (smooth_on()) {
+        SmCorner* q = &tmp_sm[vtx_in_poly];
+        for (int c = 0; c < 3; c++) {
+            q->eye[c] = (float)(((double)vx * m_pos[c] + (double)vy * m_pos[4 + c] + (double)vz * m_pos[8 + c] + (double)vw * m_pos[12 + c]) / 16777216.0);
+            q->n[c] = (float)normal[0] * (float)m_vec[c] + (float)normal[1] * (float)m_vec[4 + c] + (float)normal[2] * (float)m_vec[8 + c];
+        }
+        q->sent = normal_sent;
+        for (int k = 0; k < 3; k++) q->at[k] = vtx_color[k] ? (float)((vtx_color[k] << 4) + 0xF) / 16.0f : 0;
+        q->at[3] = t->tex[0] / 16.0f; q->at[4] = t->tex[1] / 16.0f;
+    }
     vtx_num++; vtx_in_poly++;
     switch (poly_mode) {
     case 0: if (vtx_in_poly == 3) { vtx_in_poly = 0; submit_polygon(); consecutive++; } break;
@@ -562,18 +585,23 @@ static void submit_vertex(void) {
     case 2:
         if (consecutive & 1) {
             Vtx tmp = tmp_vtx[1]; tmp_vtx[1] = tmp_vtx[0]; tmp_vtx[0] = tmp;
+            SmCorner ts = tmp_sm[1]; tmp_sm[1] = tmp_sm[0]; tmp_sm[0] = ts;
             vtx_in_poly = 2; submit_polygon(); consecutive++;
             tmp_vtx[1] = tmp_vtx[2];
+            tmp_sm[1] = tmp_sm[2];
         } else if (vtx_in_poly == 3) {
             vtx_in_poly = 2; submit_polygon(); consecutive++;
             tmp_vtx[0] = tmp_vtx[1]; tmp_vtx[1] = tmp_vtx[2];
+            tmp_sm[0] = tmp_sm[1]; tmp_sm[1] = tmp_sm[2];
         }
         break;
     case 3:
         if (vtx_in_poly == 4) {
             Vtx tmp = tmp_vtx[3]; tmp_vtx[3] = tmp_vtx[2]; tmp_vtx[2] = tmp;
+            SmCorner ts = tmp_sm[3]; tmp_sm[3] = tmp_sm[2]; tmp_sm[2] = ts;
             vtx_in_poly = 2; submit_polygon(); consecutive++;
             tmp_vtx[0] = tmp_vtx[3]; tmp_vtx[1] = tmp_vtx[2];
+            tmp_sm[0] = tmp_sm[3]; tmp_sm[1] = tmp_sm[2];
         }
         break;
     }
@@ -817,7 +845,7 @@ static void exec(uint8_t cmd, const u32* p) {
         normal[0] = (s16)((p[0] & 0x000003FF) << 6) >> 6;
         normal[1] = (s16)((p[0] & 0x000FFC00) >> 4) >> 6;
         normal[2] = (s16)((p[0] & 0x3FF00000) >> 14) >> 6;
-        calc_lighting();
+        calc_lighting(); normal_sent = 1;
         break;
     case 0x22:
         raw_tex[0] = (s16)(p[0] & 0xFFFF); raw_tex[1] = (s16)(p[0] >> 16);
@@ -864,7 +892,7 @@ static void exec(uint8_t cmd, const u32* p) {
     case 0x33: { u32 l = p[0] >> 30; for (int k = 0; k < 3; k++) light_col[l][k] = (p[0] >> (5 * k)) & 0x1F; break; }
     case 0x34: for (int i = 0; i < 128; i++) shine_table[i] = (u8)(p[i >> 2] >> (8 * (i & 3))); break;
     case 0x40:
-        poly_mode = p[0] & 3; vtx_num = 0; vtx_in_poly = 0; consecutive = 0; last_strip = NULL;
+        poly_mode = p[0] & 3; vtx_num = 0; vtx_in_poly = 0; consecutive = 0; last_strip = NULL; normal_sent = 0;
         mod_cam_note();
         cur_poly_attr = poly_attr;
         break;
@@ -1888,6 +1916,7 @@ static void gl_frame(void) {
         if (h->degenerate || h->hidden) continue;
         Poly* q = &g_gl_polys[n];
         q->n = (int)h->n; q->attr = h->attr; q->teximg = h->texparam; q->pltt = h->texpal; q->translucent = h->translucent;
+        q->sm = h->ui_moved ? 0 : h->sm;
         q->ymin = 1e9f; q->ymax = -1e9f;
         for (u32 k = 0; k < h->n; k++) {
             const Vtx* v = h->v[k];
@@ -1906,6 +1935,8 @@ static void gl_frame(void) {
         n++;
     }
     Frame3D f;
+    f.sm_bank = (int)cur_bank ^ 1;                                /* (drawn after the swap: the list before this one) */
+    if (g_smooth_models) smooth_prepare(f.sm_bank);
     f.order = g_gl_order; f.n = n; f.n_opaque = nop;
     f.wbuf = count ? list[0]->wbuf : 0;
     f.width = 256 + 2 * (w_render_side > 0 ? w_render_side : 0);
@@ -1987,6 +2018,7 @@ void gpu3d_vblank(void) {
         cur_vram = &vram_bank_v[cur_bank ? VTX_MAX : 0];
         cur_pram = &pram[cur_bank ? POLY_MAX : 0];
         n_vtx = 0; n_poly = 0; n_opaque = 0;
+        smooth_clear((int)cur_bank);
         g_newobj_hide = 0;                                          /* (the last object's hiding ends with its frame: Battle Records draws Stella before the falling
                                                                      * snow's box tests, and she was left out with the last flakes of the frame before, #36) */
         flush_request = 0;
@@ -2137,6 +2169,7 @@ static void hpoly_snap(Snap* s, HPoly* h, Vtx* base, u32 nv) {
     SNAP(s, h->degenerate); SNAP(s, h->facing); SNAP(s, h->translucent); SNAP(s, h->shadowmask); SNAP(s, h->shadow);
     SNAP(s, h->vtop); SNAP(s, h->vbot); SNAP(s, h->ytop); SNAP(s, h->ybot); SNAP(s, h->xtop); SNAP(s, h->xbot);
     SNAP(s, h->sortkey); SNAP(s, h->hidden); SNAP(s, h->ui_moved); SNAP(s, h->ui_dy);
+    if (s->loading) h->sm = 0;                                   /* (smooth models: from the next picture on) */
     SNAP_OK(s, h->n >= 3 && h->n <= 10 && h->vtop < h->n && h->vbot < h->n && h->ytop >= 0 && h->ytop <= 255 && h->ybot >= 0 && h->ybot <= 255 && h->xtop >= 0 && h->xtop <= 511 && h->xbot >= 0 && h->xbot <= 511);
     if (s->loading) for (int k = 0; k < 10; k++) {
         SNAP_OK(s, k >= (int)h->n || (idx[k] >= 0 && (u32)idx[k] < nv));

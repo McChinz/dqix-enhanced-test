@@ -23,6 +23,7 @@
 #include "gl_render.h"
 #include "text_hd.h"
 #include "text_hd_glyphs.h"
+#include "smooth3d.h"
 
 /* ---------------------------------------------------------------- GL functions */
 #define GL_FUNCS(X) \
@@ -1320,6 +1321,20 @@ static void push_vertex(int* nv, const SVtx* v, float alpha, const Poly* p, floa
     (*nv)++;
 }
 
+/* Smooth models: p as many small curved triangles; 0: nothing of it curves, draw it as it is. */
+static int push_smooth(int* nv, const Poly* p, int bank, float alpha, float textured) {
+    static SmVtx sv[SMOOTH_MAX_VTX];
+    int n = smooth_polygon(bank, p->sm, g_scale >= 4 ? 4 : 3, g_half_w, g_half_w - 128.0f, sv);
+    for (int i = 0; i < n; i++) {
+        const SmVtx* q = &sv[i];
+        SVtx m = { .iw = 1, .r = q->at[0], .g = q->at[1], .b = q->at[2], .s = q->at[3], .t = q->at[4] };
+        push_vertex(nv, &m, alpha, p, textured, 0, q->ext);
+        float* o = g_verts + (size_t)(*nv - 1) * VTX_FLOATS;
+        memcpy(o, q->pos, sizeof q->pos); memcpy(o + 14, q->bary, sizeof q->bary);
+    }
+    return n;
+}
+
 #define ST_SOLID 0x80                    /* stencil: the pixel has a colour (alpha > 0) */
 #define ST_TRANS 0x40                    /* a translucent polygon is on it (its id: bits 0-4, of the DS's 0-5) */
 #define ST_MASKBIT 0x20                  /* marked by the latest shadow mask */
@@ -1399,7 +1414,7 @@ static void gl_render_(const Frame3D* f) {
         float a = wire ? 31.0f : (float)alpha;
         if (wire) {
             for (int k = 0; k < p->n; k++) { push_vertex(&nv, &p->v[k], a, p, (float)textured, -1, 7); push_vertex(&nv, &p->v[(k + 1) % p->n], a, p, (float)textured, -1, 7); }
-        } else {
+        } else if (!(p->sm && g_smooth_models && push_smooth(&nv, p, f->sm_bank, a, (float)textured))) {
             for (int k = 1; k + 1 < p->n; k++) {                  /* fan: (v0, vk, vk+1) */
                 int ext = 1 | (k + 2 == p->n ? 2 : 0) | (k == 1 ? 4 : 0);
                 push_vertex(&nv, &p->v[0], a, p, (float)textured, 0, ext);

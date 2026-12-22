@@ -14,6 +14,10 @@ connected) is assumed; the touch screen is the DS's.
 The buttons go by their letters: A confirms, B goes back, as on the DS and the Retroid. For a controller with the Xbox
 order, change them in **Game > Controls**.
 
+**Smooth models** (Graphics, on here by default) rounds the characters' and monsters' angular outlines while the game
+runs. It adds no detail the models don't have, and leaves boxes and unlit scenery alone. Turn it off if something looks
+swollen or the game slows down.
+
 **Water's Edition** ([Water130](https://github.com/Water130/Dragon-Quest-IX-Waters-Edition)): add the unpatched European
 ROM, download the mod's `.xdelta`, then **Apply a patch**. It becomes a second game in the list with a save of its own. The
 runtime sees that it needs 8 MB of memory and gives it that. Enemy info, transmog, cheats and the character editor stay
