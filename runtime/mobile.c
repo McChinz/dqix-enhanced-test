@@ -68,6 +68,19 @@ void mobile_restart(void) {
     exit(0);
 }
 
+#ifdef __ANDROID__
+/* However the game ends, its activity goes too: the app's first screen is under it. */
+static void finish_activity(void) {
+    JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+    jobject act = env ? (jobject)SDL_AndroidGetActivity() : NULL;
+    if (!act) return;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetMethodID(env, cls, "finish", "()V");
+    if (m) (*env)->CallVoidMethod(env, act, m);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+#endif
+
 /* The app's entry (SDL calls it on a thread of its own). argv[1]: the game's folder (made by the app). */
 int dqix_main(int argc, char** argv);
 int chdir(const char*);
@@ -75,6 +88,7 @@ int SDL_main(int argc, char** argv) {
     const char* dir = argc > 1 ? argv[1] : ".";
     if (chdir(dir) != 0) { fprintf(stderr, "no folder %s\n", dir); return 1; }
 #ifdef __ANDROID__
+    atexit(finish_activity);
     remove("previous-run.log"); rename("last-run.log", "previous-run.log");
     if (freopen("last-run.log", "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     if (!freopen("last-run.log", "a", stdout)) __android_log_print(ANDROID_LOG_WARN, "DQIX", "no log file");
