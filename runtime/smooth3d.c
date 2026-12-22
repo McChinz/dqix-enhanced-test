@@ -1,12 +1,13 @@
 /* See smooth3d.h. */
 #include "smooth3d.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef DQIX_MOBILE
-int g_smooth_models = 1;
+int g_smooth_models = 1, g_smooth_scenery = 1, g_scene_shade = 1;
 #else
-int g_smooth_models = 0;                  /* (PC: off until the player turns it on) */
+int g_smooth_models = 0, g_smooth_scenery = 0, g_scene_shade = 0;                  /* (PC: off until the player turns it on) */
 #endif
 
 #define POLYS 8192                        /* (before culling: more than the 2048 a frame can show) */
@@ -14,9 +15,9 @@ int g_smooth_models = 0;                  /* (PC: off until the player turns it 
 #define HASH 32768                        /* a power of two, over 4 * POLYS / 2 points in practice */
 #define STRENGTH 0.7f                     /* 0 flat, 1 all of the curve */
 
-typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; uint8_t nv, sent, curves; uint8_t proj; } Pol;
+typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode; uint8_t proj; } Pol;   /* scene: curves as scenery */
 typedef struct { float m[16], vp[4]; } Proj;
-typedef struct { int32_t key[3]; float n[3], sum; int next; uint8_t used, hard, sent, near; } Point;   /* near: a polygon here curves */
+typedef struct { int32_t key[3]; float n[3], sum, g[3], gsum, soft, blade, bulge; int next; uint8_t used, hard, sent, near, scene, model; } Point;   /* g: the faces' own directions; near: a polygon here curves; soft: how much this one curves things, 0 (hard) to 1 */
 typedef struct { Pol p[POLYS]; int n; Proj proj[PROJS]; int nproj; Point* pts; int npts, ready; } Bank;
 static Point g_points[2][POLYS * 4];
 static Bank g_bank[2] = { { .pts = g_points[0] }, { .pts = g_points[1] } };
@@ -41,7 +42,12 @@ int smooth_note(int bank, const SmCorner* c, int nverts, uint32_t attr, const in
     /* curved: lit models (a normal at every corner) and cel-shaded ones (worked out from their polygons, if none were
      * sent), seen in perspective. The rest (scenery with colours of its own, pictures, windows) stays as it is. */
     int persp = q.m[3] != 0 || q.m[7] != 0 || q.m[11] != 0;
-    p->curves = (uint8_t)(persp && ((attr >> 16) & 31) != 0 && (p->sent || mode == 2));
+    int seen = persp && ((attr >> 16) & 31) != 0, any = 0;
+    for (int i = 0; i < nverts; i++) any |= c[i].sent;
+    p->persp = (uint8_t)persp; p->mode = (uint8_t)mode; p->bulge = 0;
+    memcpy(p->up, c[0].up, 12);
+    p->scene = (uint8_t)(g_smooth_scenery && seen && !any && mode != 2);
+    p->curves = (uint8_t)(p->scene || (g_smooth_models && seen && (p->sent || mode == 2)));
     return ++b->n;
 }
 
@@ -63,10 +69,119 @@ static int point_at(Bank* b, const float* e) {
     return g_head[h] = b->npts++;
 }
 
+static float ramp(float x, float a, float b) {                  /* 0 at a, 1 at b (either way round), smooth between */
+    x = (x - a) / (b - a);
+    return x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+}
+static float dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+/* How far x is from the triangle (Ericson, Real-Time Collision Detection, 5.1.5). */
+static float tri_dist(const float* x, const float* a, const float* b, const float* c) {
+    float ab[3], ac[3], ap[3], bp[3], cp[3], q[3];
+    for (int k = 0; k < 3; k++) { ab[k] = b[k] - a[k]; ac[k] = c[k] - a[k]; ap[k] = x[k] - a[k]; bp[k] = x[k] - b[k]; cp[k] = x[k] - c[k]; }
+    float d1 = dot(ab, ap), d2 = dot(ac, ap), d3 = dot(ab, bp), d4 = dot(ac, bp), d5 = dot(ab, cp), d6 = dot(ac, cp);
+    float va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2, v = 0, w = 0;
+    if (d1 <= 0 && d2 <= 0) ;
+    else if (d3 >= 0 && d4 <= d3) v = 1;
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0) v = d1 / (d1 - d3);
+    else if (d6 >= 0 && d5 <= d6) w = 1;
+    else if (vb <= 0 && d2 >= 0 && d6 <= 0) w = d2 / (d2 - d6);
+    else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); v = 1 - w; }
+    else { float s = va + vb + vc; if (s != 0) { v = vb / s; w = vc / s; } }
+    for (int k = 0; k < 3; k++) q[k] = ap[k] - ab[k] * v - ac[k] * w;
+    return sqrtf(dot(q, q));
+}
+
+typedef struct { float x; int pt; } ByX;
+static ByX g_byx[POLYS * 4];
+static int by_x(const void* a, const void* b) { float x = ((const ByX*)a)->x, y = ((const ByX*)b)->x; return x < y ? -1 : x > y; }
+static float eye_of(const Point* q, int k) { return (float)q->key[k] / 1024.0f; }
+
+/* Scenery: which points may curve, and how much. */
+static void scenery(Bank* b) {
+    int any = 0;
+    for (int i = 0; i < b->n; i++) {
+        Pol* p = &b->p[i];
+        if (!p->scene) continue;
+        float lu = sqrtf(dot(p->up, p->up)), level = lu > 0 ? fabsf(dot(p->f, p->up)) / lu : 0;
+        float side = ramp(level, 0.6f, 0.4f);                   /* the ground and roofs: 0 */
+        for (int k = 0; k < p->nv; k++) { Point* q = &b->pts[p->pt[k]]; q->soft *= side; }
+    }
+    for (int i = 0; i < b->n; i++) {                            /* how far each polygon would bulge */
+        Pol* p = &b->p[i];
+        if (!p->scene) continue;
+        for (int k = 0; k < p->nv; k++) {
+            const Point* q = &b->pts[p->pt[k]];
+            if (q->soft <= 0) continue;
+            for (int j = 0; j < p->nv; j++) {
+                float e[3] = { p->eye[j][0] - p->eye[k][0], p->eye[j][1] - p->eye[k][1], p->eye[j][2] - p->eye[k][2] };
+                p->bulge = fmaxf(p->bulge, 0.5f * STRENGTH * fabsf(dot(e, q->n)));
+            }
+        }
+        for (int k = 0; k < p->nv; k++) { Point* q = &b->pts[p->pt[k]]; q->bulge = fmaxf(q->bulge, p->bulge); }
+        any |= p->bulge > 0;
+    }
+    if (!any) return;
+    int n = 0;
+    for (int i = 0; i < b->npts; i++) if (b->pts[i].scene) { g_byx[n].x = eye_of(&b->pts[i], 0); g_byx[n++].pt = i; }
+    qsort(g_byx, (size_t)n, sizeof *g_byx, by_x);
+    float most = 0;
+    for (int i = 0; i < n; i++) most = fmaxf(most, b->pts[g_byx[i].pt].bulge);
+    /* other points lying on a polygon: something flat on a wall, or a neighbour's corner along an edge. Neither side curves */
+    for (int i = 0; i < b->n; i++) {
+        Pol* p = &b->p[i];
+        if (!p->scene) continue;
+        float lo[3], hi[3], size = 0;
+        for (int c = 0; c < 3; c++) {
+            lo[c] = hi[c] = p->eye[0][c];
+            for (int k = 1; k < p->nv; k++) { lo[c] = fminf(lo[c], p->eye[k][c]); hi[c] = fmaxf(hi[c], p->eye[k][c]); }
+            size = fmaxf(size, hi[c] - lo[c]);
+        }
+        float reach = 2 * fmaxf(p->bulge, most) + 0.004f;
+        int a = 0, z = n;
+        while (a < z) { int m = (a + z) / 2; if (g_byx[m].x < lo[0] - reach) a = m + 1; else z = m; }
+        for (; a < n && g_byx[a].x <= hi[0] + reach; a++) {
+            Point* q = &b->pts[g_byx[a].pt];
+            float bulge = fmaxf(p->bulge, q->bulge), r = 2 * bulge + 0.004f;
+            if (!(bulge > 0)) continue;
+            float x[3] = { eye_of(q, 0), eye_of(q, 1), eye_of(q, 2) };
+            if (x[1] < lo[1] - r || x[1] > hi[1] + r || x[2] < lo[2] - r || x[2] > hi[2] + r || x[0] < lo[0] - r || x[0] > hi[0] + r) continue;
+            int own = 0;
+            for (int k = 0; k < p->nv; k++) own |= p->pt[k] == g_byx[a].pt;
+            if (own) continue;
+            float d = tri_dist(x, p->eye[0], p->eye[1], p->eye[2]);
+            if (p->nv == 4) d = fminf(d, tri_dist(x, p->eye[0], p->eye[2], p->eye[3]));
+            float along = ramp(fabsf(dot(q->n, p->f)), 0.6f, 0.8f);      /* it faces the same way */
+            /* only what lies on the face counts for a parallel one: the next face round a pillar is near it too */
+            float in = 1;
+            if (d > 0) { float off = fabsf((x[0] - p->eye[0][0]) * p->f[0] + (x[1] - p->eye[0][1]) * p->f[1] + (x[2] - p->eye[0][2]) * p->f[2]); in = ramp(off / d, 0.7f, 0.95f); }
+            float keep = 1 - along * (1 - ramp(d / bulge, 1, 2)) * (d < 0.002f ? 1 : in);
+            if (p->bulge > 0) keep = fminf(keep, ramp(d, 0.002f + 0.002f * size, 0.004f + 0.004f * size));   /* on it exactly */
+            if (keep >= 1) continue;
+            q->soft *= keep;
+            for (int k = 0; k < p->nv; k++) b->pts[p->pt[k]].soft *= keep;
+        }
+    }
+}
+
+int smooth_is_scene(int bank, int id) {
+    const Bank* b = &g_bank[bank & 1];
+    return id >= 1 && id <= b->n && b->p[id - 1].persp && b->p[id - 1].mode != 2;
+}
+int smooth_view(int bank, float m[16], float vp[4]) {
+    const Bank* b = &g_bank[bank & 1];
+    int count[PROJS] = { 0 }, best = -1;
+    for (int i = 0; i < b->n; i++) if (b->p[i].persp) { int k = b->p[i].proj; count[k]++; if (best < 0 || count[k] > count[best]) best = k; }
+    if (best < 0) return 0;
+    memcpy(m, b->proj[best].m, sizeof b->proj[best].m); memcpy(vp, b->proj[best].vp, sizeof b->proj[best].vp);
+    return 1;
+}
+
 void smooth_prepare(int bank) {
     Bank* b = &g_bank[bank & 1];
     if (b->ready) return;
     b->ready = 1; b->npts = 0;
+    if (!g_smooth_models && !g_smooth_scenery) return;          /* (noted for the shading only) */
     memset(g_head, -1, sizeof g_head);
     for (int i = 0; i < b->n; i++) {
         Pol* p = &b->p[i];
@@ -79,8 +194,12 @@ void smooth_prepare(int bank) {
         }
         f[0] = u[1] * v[2] - u[2] * v[1]; f[1] = u[2] * v[0] - u[0] * v[2]; f[2] = u[0] * v[1] - u[1] * v[0];
         float area = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        memcpy(p->f, f, sizeof f); unit(p->f);
         for (int k = 0; k < p->nv; k++) {
             Point* q = &b->pts[p->pt[k] = point_at(b, p->eye[k])];
+            if (p->scene) q->scene = 1; else q->model = 1;
+            for (int c = 0; c < 3; c++) q->g[c] += f[c];
+            q->gsum += area;
             if (!p->curves) { q->hard = 1; continue; }
             float n[3], w = 1;
             if (p->sent) { memcpy(n, p->n[k], sizeof n); if (!unit(n)) { q->hard = 1; continue; } }
@@ -93,9 +212,28 @@ void smooth_prepare(int bank) {
         Point* q = &b->pts[i];
         float l = sqrtf(q->n[0] * q->n[0] + q->n[1] * q->n[1] + q->n[2] * q->n[2]);
         /* how well they agree: 1 all the same. Sent ones differ only on purpose; worked-out ones do around any limb */
-        if (!q->used || !(q->sum > 0) || l < q->sum * (q->sent ? 0.9f : 0.55f)) q->hard = 1;
+        if (!q->used || !(q->sum > 0) || (q->sent && l < q->sum * 0.9f)) q->hard = 1;
         else for (int c = 0; c < 3; c++) q->n[c] /= l;
+        /* and what is pointed stays pointed, whatever normals came with it: the tip of a spear, the edge of a blade, a horn.
+         * There the faces look away from each other (a square limb's edge is at 0.71, a blade's at 0.35, a tip's near 0) */
+        q->soft = q->hard || !(q->gsum > 0) ? 0 : ramp(sqrtf(dot(q->g, q->g)) / q->gsum, 0.45f, 0.65f);
+        q->blade = 1;
+        if (q->scene) {                                         /* worked out by area: a six-sided trunk still counts as round */
+            if (q->hard || q->model) q->soft = 0;
+            else q->soft = ramp(l / q->sum, 0.80f, 0.86f);
+        }
     }
+    /* a blade or a spear's head as a whole: the faces that end in something sharp are left alone (thin things would otherwise
+     * sink in, and show their other side through) */
+    for (int i = 0; i < b->n; i++) {
+        const Pol* p = &b->p[i];
+        float s = 1;
+        for (int k = 0; k < p->nv; k++) { const Point* q = &b->pts[p->pt[k]]; if (q->gsum > 0) s = fminf(s, ramp(sqrtf(dot(q->g, q->g)) / q->gsum, 0.3f, 0.5f)); }
+        for (int k = 0; k < p->nv; k++) { Point* q = &b->pts[p->pt[k]]; q->blade = fminf(q->blade, s); }
+    }
+    for (int i = 0; i < b->npts; i++) b->pts[i].soft *= b->pts[i].blade;
+    if (g_smooth_scenery) scenery(b);
+    for (int i = 0; i < b->npts; i++) b->pts[i].hard = b->pts[i].soft <= 0;
     for (int i = 0; i < b->n; i++) {
         const Pol* p = &b->p[i];
         int soft = 0;
@@ -118,7 +256,7 @@ void smooth_prepare(int bank) {
 static void bend(const float* p, const float* corner, const Point* q, float w, float* move) {
     if (q->hard) return;                                        /* p onto the corner's tangent plane: how far, along its normal */
     float d = (p[0] - corner[0]) * q->n[0] + (p[1] - corner[1]) * q->n[1] + (p[2] - corner[2]) * q->n[2];
-    for (int c = 0; c < 3; c++) move[c] -= w * d * q->n[c];
+    for (int c = 0; c < 3; c++) move[c] -= w * d * q->soft * q->n[c];
 }
 
 static int triangle(const Bank* B, const Pol* p, const int ix[3], int level, float half_w, float side, SmVtx* out) {
@@ -165,6 +303,7 @@ int smooth_polygon(int bank, int id, int level, float half_w, float side, SmVtx*
     if (id < 1 || id > B->n || !B->ready) return 0;
     const Pol* p = &B->p[id - 1];
     if (!p->curves) return 0;
+    if (p->scene && level > 3) level = 3;
     if (level > SMOOTH_MAX_LEVEL) level = SMOOTH_MAX_LEVEL;
     int n = 0, any = 0;
     for (int k = 1; k + 1 < p->nv; k++) {

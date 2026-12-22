@@ -66,6 +66,8 @@ const MenuItem g_menu_items[] = {
             IT(MI_RES_AUTO, "&Auto: as sharp as your screen (up to 12x)", NULL),
         END,
         IT(MI_SMOOTH_MODELS, "Smooth &models: rounder characters and monsters (Enhanced, new)", NULL),
+        IT(MI_SMOOTH_SCENERY, "Smooth sc&enery: rounder trunks, pillars and rocks (Enhanced, new)", NULL),
+        IT(MI_SCENE_SHADE, "Scener&y shading: soft shade in corners and under things (Enhanced, new)", NULL),
         IT(MI_SMOOTH, "&Smooth textures (Enhanced)", NULL),
         SUB("Character &outlines (Enhanced)"),
             IT(MI_OUTLINE0, "&Thin (clean, like emulators at a high resolution)", NULL),

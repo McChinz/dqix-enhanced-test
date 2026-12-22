@@ -414,7 +414,7 @@ static void wide_submit(int nverts, int facing) {
 }
 
 /* ---------------------------------------------------------------- polygon setup */
-static int smooth_on(void) { return g_smooth_models && g_renderer3d; }
+static int smooth_on(void) { return (g_smooth_models || g_smooth_scenery || g_scene_shade) && g_renderer3d; }
 static void submit_polygon(void) {
     sm_id = 0;
     if (smooth_on()) {                                            /* before culling: the back's polygons shape the outline too */
@@ -574,6 +574,7 @@ static void submit_vertex(void) {
             q->eye[c] = (float)(((double)vx * m_pos[c] + (double)vy * m_pos[4 + c] + (double)vz * m_pos[8 + c] + (double)vw * m_pos[12 + c]) / 16777216.0);
             q->n[c] = (float)normal[0] * (float)m_vec[c] + (float)normal[1] * (float)m_vec[4 + c] + (float)normal[2] * (float)m_vec[8 + c];
         }
+        for (int c = 0; c < 3; c++) q->up[c] = (float)m_pos[4 + c];
         q->sent = normal_sent;
         for (int k = 0; k < 3; k++) q->at[k] = vtx_color[k] ? (float)((vtx_color[k] << 4) + 0xF) / 16.0f : 0;
         q->at[3] = t->tex[0] / 16.0f; q->at[4] = t->tex[1] / 16.0f;
@@ -1936,7 +1937,7 @@ static void gl_frame(void) {
     }
     Frame3D f;
     f.sm_bank = (int)cur_bank ^ 1;                                /* (drawn after the swap: the list before this one) */
-    if (g_smooth_models) smooth_prepare(f.sm_bank);
+    if (smooth_on()) smooth_prepare(f.sm_bank);
     f.order = g_gl_order; f.n = n; f.n_opaque = nop;
     f.wbuf = count ? list[0]->wbuf : 0;
     f.width = 256 + 2 * (w_render_side > 0 ? w_render_side : 0);

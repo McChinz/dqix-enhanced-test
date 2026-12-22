@@ -17,6 +17,11 @@ order, change them in **Game > Controls**.
 **Smooth models** (Graphics, on here by default) rounds the characters' and monsters' angular outlines while the game
 runs. It adds no detail the models don't have, and leaves boxes and unlit scenery alone. Turn it off if something looks
 swollen or the game slows down.
+Blades, spear tips, horns and anything else that ends in a sharp point or edge keep their own shape.
+
+**Smooth scenery** does the same for trunks, pillars, rocks and towers. The ground stays flat, because characters are
+placed on it, and so does a wall with a window or sign on it. **Scenery shading** adds soft shade in corners and under things.
+Both are in Graphics, on here by default, and have switches of their own.
 
 **Water's Edition** ([Water130](https://github.com/Water130/Dragon-Quest-IX-Waters-Edition)): add the unpatched European
 ROM, download the mod's `.xdelta`, then **Apply a patch**. It becomes a second game in the list with a save of its own. The

@@ -54,7 +54,7 @@ def blz(data):
     return bytes(out) + b"\xff" * pad + struct.pack("<II", (8 + pad) << 24 | enc, n - enc)
 
 
-def models():
+def models(scene=False):
     """A low-polygon ball (normals sent), a bent limb (cel-shaded, none sent), a box (one normal a side) on a plain floor."""
     from math import cos, pi, sin
     out = []
@@ -74,6 +74,42 @@ def models():
     matrix(2, rot(0, 0, (0, 0, 0)))
     w(0xC8, n10((-.4, -.6, -.7))); w(0xCC, 0x7FFF)
     w(0xC0, (20 | 14 << 5 | 8 << 10) | (9 | 8 << 5 | 10 << 10) << 16); w(0xC4, 0)
+    if scene:
+        """Unlit scenery seen from above: ground, a wall, a six-sided pillar with a window on it, a box; and a spear and a
+        sword whose one normal at the tip points along them."""
+        view = rot(.45, .35, (.2, -.6, -7.5))
+        def quad(pts, c):
+            w(0x80, c[0] | c[1] << 5 | c[2] << 10)
+            for p in pts: vtx(p)
+        matrix(2, view); w(0xA4, 0x1F00C0 | 3 << 24); w(0x100, 1)
+        for i in range(-3, 3):
+            for j in range(-3, 3):
+                quad([(i, -1, j), (i + 1, -1, j), (i + 1, -1, j + 1), (i, -1, j + 1)], (13, 22, 10) if (i + j) & 1 else (12, 20, 9))
+        for i in range(-3, 3):
+            quad([(i, -1, -3), (i + 1, -1, -3), (i + 1, 1.2, -3), (i, 1.2, -3)], (22, 20, 16))
+        P = lambda i, y, r=.6, x=-1.2, z=-.6: (x + r * cos(2 * pi * i / 6), y, z + r * sin(2 * pi * i / 6))
+        for i in range(6):
+            quad([P(i, -1), P(i + 1, -1), P(i + 1, 1.2), P(i, 1.2)], (18, 13, 8))
+            quad([P(i, 1.2), P(i + 1, 1.2), (-1.2, 1.2, -.6), (-1.2, 1.2, -.6)], (22, 17, 10))
+        P2 = lambda i, y, r=.6: P(i, y, r, 1.4, -1.6)
+        for i in range(6):
+            quad([P2(i, -1), P2(i + 1, -1), P2(i + 1, 1.2), P2(i, 1.2)], (20, 20, 22))
+            quad([P2(i, 1.2), P2(i + 1, 1.2), (1.4, 1.2, -1.6), (1.4, 1.2, -1.6)], (24, 24, 26))
+            a, b = P2(i, 0, .61), P2(i + 1, 0, .61); m = lambda t, y: (a[0] + (b[0] - a[0]) * t, y, a[2] + (b[2] - a[2]) * t)
+            quad([m(.3, 0), m(.7, 0), m(.7, .6), m(.3, .6)], (6, 8, 16))       # the windows
+        for (x, y, z), c in (((0, 0, 1), (24, 18, 12)), ((1, 0, 0), (20, 14, 9)), ((0, 1, 0), (27, 21, 14))):
+            u = (y, z, x); v = (z, x, y); o = (1.6, -.6, .7)
+            quad([tuple(o[k] + .4 * ((x, y, z)[k] + s * u[k] + t * v[k]) for k in range(3)) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))], c)
+        for ox, sides, flat in ((-2.4, 6, 1), (.1, 4, .15)):                    # the spear, the sword
+            matrix(2, rot(.45, .35, (ox, -.2, -5.5))); w(0xA4, 0x1F00C1 | 9 << 24); w(0x100, 1)
+            R = lambda i, r, y: (r * cos(2 * pi * i / sides), y, r * flat * sin(2 * pi * i / sides))
+            N = lambda i: (cos(2 * pi * i / sides), .2, sin(2 * pi * i / sides))
+            for i in range(sides):
+                for (r0, y0), (r1, y1) in (((.05, -.9), (.05, .2)), ((.05, .2), (.17, .3)), ((.17, .3), (0, 1.1))) if sides == 6 else (((.13, -.6), (.13, .7)), ((.13, .7), (0, 1.1))):
+                    for a, r, y in ((i, r0, y0), (i + 1, r0, y0), (i + 1, r1, y1), (i, r1, y1)):
+                        w(0x84, n10((0, 1, 0) if r == 0 else N(a))); vtx(R(a, r, y))
+        w(0x104, 0)
+        return "static const u32 MODEL[][2] = {" + ",".join(f"{{{a},{v}u}}" for a, v in out) + "};\n"
     # the ball
     matrix(2, rot(.35, .3, (-1.6, .3, -6)))
     w(0xA4, 0x1F0081 | 5 << 24); w(0x100, 1)
@@ -107,7 +143,7 @@ def models():
 
 def make_rom(path, high, overlay, naming=False, model=False):
     d = tempfile.mkdtemp(prefix="direct_")
-    open(f"{d}/models.h", "w").write(models())
+    open(f"{d}/models.h", "w").write(models(model == 2))
     h = ["-DHIGH"] if high else []
     sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), *(["-DMODELS"] if model else []), f"-I{d}", "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
@@ -136,7 +172,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], "models" in sys.argv[3:]); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok

@@ -136,7 +136,7 @@ static const char* FS_POLY =
     "layout(location = 1) out vec4 o_attr;\n"
     "uniform sampler2D u_tex; uniform sampler2D u_texn; uniform int u_softa; uniform vec2 u_texsize;\n"
     "uniform int u_highlight; uniform int u_alphatest; uniform float u_aref; uniform int u_wbuf; uniform float u_edgew;\n"
-    "uniform int u_part;\n"
+    "uniform int u_part; uniform int u_scene;\n"
     "uniform int u_sharpa;\n"                    /* smooth textures: a texture whose texels are see-through or not (no alpha levels): cut at half */                       /* 0 every pixel; 1 only solid ones (alpha 31); 2 only see-through ones */
     "uniform vec3 u_toon[32];\n"
     "uniform int u_toonsoft; uniform vec3 u_toons[32];\n"   /* smooth shading: the toon table blurred, read between its entries */
@@ -184,7 +184,7 @@ static const char* FS_POLY =
     "  if ((u_part == 1 && a < 31) || (u_part == 2 && a >= 31)) discard;\n"
     "  float fa = a >= 31 ? 1.0 : float(a) / 31.0;\n"
     "  o_color = vec4(vec3(c) / 31.0, fa);\n"                  /* straight colour and alpha, like the DS's buffer */
-    "  o_attr = vec4(v_attr.z, v_attr.w, eflag, 1.0);\n"
+    "  o_attr = vec4(v_attr.z, v_attr.w, eflag, u_scene != 0 ? 1.0 : 0.8);\n"   /* alpha: over half: something is here; 1: it takes scenery shading */
     "  gl_FragDepth = u_wbuf != 0 ? clamp((1.0 / gl_FragCoord.w) / 4096.0, 0.0, 1.0) : gl_FragCoord.z;\n"
     "}\n";
 
@@ -204,9 +204,20 @@ static const char* FS_POST =
     "uniform float u_ow;\n"                       /* outline width in pixels of this picture; 0: the DS's own rule */
     "uniform int u_fog; uniform int u_fog_alpha_only; uniform vec4 u_fogcol; uniform float u_fogtab[32];\n"
     "uniform int u_fogoff; uniform int u_fogshift; uniform int u_wbuf;\n"
+    "uniform sampler2D u_ao; uniform int u_shade;\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
     "  vec4 c = texelFetch(u_color, p, 0); vec4 at = texelFetch(u_attr, p, 0);\n"
+    /* scenery shading: the 4x4 pattern averaged away, without reaching over to something nearer or farther */
+    "  if (u_shade != 0 && at.a > 0.9) {\n"
+    "    ivec2 h = p / 2, hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, s = 0.0, w = 0.0;\n"
+    "    float slope = fwidth(d0) * 6.0 + 1e-6 + (1.0 - d0) * (u_wbuf != 0 ? 0.0 : 0.02) + (u_wbuf != 0 ? d0 * 0.02 : 0.0);\n"
+    "    for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {\n"
+    "      ivec2 q = clamp(h + ivec2(x, y), ivec2(0), hs - 1);\n"
+    "      float k = max(1.0 - abs(texelFetch(u_depth, min(q * 2, fs - 1), 0).r - d0) / slope, 0.0) + 1e-4;\n"
+    "      s += texelFetch(u_ao, q, 0).r * k; w += k; }\n"
+    "    c.rgb *= s / w;\n"
+    "  }\n"
     /* Above 1x: an even line u_ow pixels wide inside the silhouette of every
      * object (where a nearby pixel belongs to another polygon id and lies
      * behind), fading out over its last pixel, so it doesn't follow the
@@ -260,6 +271,41 @@ static const char* FS_POST =
     "    c = vec4(rgb, a);\n"
     "  }\n"
     "  o_color = c;\n"
+    "}\n";
+
+/* Scenery shading (Enhanced; Graphics): the DS's scenery has no light of its own, so corners, the foot of a wall and the
+ * ground under things look flat. This darkens them a little, from the finished depth alone (ambient occlusion, at half the
+ * size; the post pass blurs it and puts it under the fog and the outlines). Its reach is a fixed part of the picture. */
+static const char* FS_AO =
+    "#version 330 core\n"
+    "in vec2 v_uv; out vec4 o_color;\n"
+    "uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform float u_px;\n"
+    "uniform vec4 u_zw; uniform vec4 u_xy;\n"      /* z = zw.x * e + zw.y, w = zw.z * e + zw.w (e: eye z); x, y = ndc * w * xy.xy + w * xy.zw */
+    "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (u_wbuf != 0) return d * 4096.0;\n"
+    "  float n = d * 2.0 - 1.0; float k = u_zw.x - n * u_zw.z; float e = (n * u_zw.w - u_zw.y) / (abs(k) < 1e-7 ? 1e-7 : k); return u_zw.z * e + u_zw.w; }\n"
+    "vec3 at(ivec2 q, vec2 sz) { float w = dist(q); vec2 n = (vec2(q) + 0.5) / sz * 2.0 - 1.0; return vec3((n * u_xy.xy + u_xy.zw) * w, w); }\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy) * 2, isz = textureSize(u_depth, 0); vec2 sz = vec2(isz); p = min(p, isz - 1);\n"
+    "  vec4 a = texelFetch(u_attr, p, 0); o_color = vec4(1.0);\n"
+    "  if (a.a < 0.9 || texelFetch(u_depth, p, 0).r >= 0.99999) return;\n"
+    "  vec3 c = at(p, sz);\n"
+    "  if (!(c.z > 0.0)) return;\n"
+    /* the surface's direction: on each axis from the neighbour that is nearer in depth, so not across an edge */
+    "  vec3 r = at(min(p + ivec2(2, 0), isz - 1), sz) - c, l = c - at(max(p - ivec2(2, 0), ivec2(0)), sz);\n"
+    "  vec3 u = at(min(p + ivec2(0, 2), isz - 1), sz) - c, d = c - at(max(p - ivec2(0, 2), ivec2(0)), sz);\n"
+    "  vec3 n = cross(p.x < 2 || abs(r.z) < abs(l.z) && p.x < isz.x - 2 ? r : l, p.y < 2 || abs(u.z) < abs(d.z) && p.y < isz.y - 2 ? u : d);\n"
+    "  float nl = length(n); if (!(nl > 0.0)) return; n /= nl; if (dot(n, c) > 0.0) n = -n;\n"
+    "  float R = u_px * 2.0 / sz.y * abs(u_xy.y) * c.z;\n"      /* the reach, in the game's own units there */
+    "  ivec2 g = ivec2(gl_FragCoord.xy) & 3; float turn = float((g.x * 5 + g.y * 9 + g.x * g.y * 2) & 15) / 16.0;\n"
+    "  float occ = 0.0;\n"
+    "  for (int i = 0; i < 12; i++) {\n"
+    "    float t = (float(i) + turn) / 12.0, an = (float(i) + turn) * 2.39996;\n"
+    "    ivec2 q = p + ivec2(vec2(cos(an), sin(an)) * u_px * sqrt(t) + 0.5);\n"
+    "    if (q.x < 0 || q.y < 0 || q.x >= isz.x || q.y >= isz.y) continue;\n"
+    "    vec3 v = at(q, sz) - c; float vv = dot(v, v), f = max(1.0 - vv / (R * R), 0.0);\n"
+    "    occ += f * max(dot(v, n) / sqrt(vv + 1e-12) - 0.15, 0.0);\n"
+    "  }\n"
+    "  o_color = vec4(vec3(clamp(1.0 - occ / 12.0 * 2.6, 0.45, 1.0)), 1.0);\n"
     "}\n";
 
 /* Final picture of one screen: 2D layers (CPU, 256x192) + the 3D layer. */
@@ -758,7 +804,7 @@ static GLuint program(const char* vs, const char* fs, int poly) {
 /* ---------------------------------------------------------------- state */
 static int g_scale = 2;
 static GLuint tex_move, tex_layer;
-static GLuint prog_poly, prog_post, prog_comp, prog_copy, prog_piece, prog_screen, prog_ghost, prog_ff, prog_ovl;
+static GLuint prog_poly, prog_post, prog_ao, prog_comp, prog_copy, prog_piece, prog_screen, prog_ghost, prog_ff, prog_ovl;
 static GLuint ovl_tex; static int ovl_w, ovl_h;                 /* the in-game menu (gl_set_overlay) */
 static GLuint chat_tex; static int chat_w, chat_h;              /* the chat box (gl_set_chat) */
 static GLuint info_tex; static int info_w, info_h;              /* the enemy info panel (gl_set_info) */
@@ -779,6 +825,7 @@ static GLuint white_tex;
 
 typedef struct {
     GLuint fbo, color, attr, depth;                            /* polygon pass */
+    GLuint ao_fbo, ao;                                         /* scenery shading, at half the size */
     GLuint post_fbo, post;                                     /* after edge marking / fog */
     int valid;
 } Fb3D;
@@ -1165,6 +1212,10 @@ static void make_fbs(void) {
         p_glGenFramebuffers(1, &f->post_fbo);
         p_glBindFramebuffer(GL_FRAMEBUFFER, f->post_fbo);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->post, 0);
+        f->ao = new_tex(GL_RGBA8, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST);
+        p_glGenFramebuffers(1, &f->ao_fbo);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, f->ao_fbo);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->ao, 0);
         f->valid = 0;
     }
     final_tex = new_tex(GL_RGBA8, g_fb3_w, g_fb_h * 2, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
@@ -1178,8 +1229,8 @@ static void make_fbs(void) {
 static void free_fbs(void) {
     for (int i = 0; i < 2; i++) {
         Fb3D* f = &g_fb[i];
-        GLuint t[4] = { f->color, f->attr, f->depth, f->post }, b[2] = { f->fbo, f->post_fbo };
-        p_glDeleteTextures(4, t); p_glDeleteFramebuffers(2, b);
+        GLuint t[5] = { f->color, f->attr, f->depth, f->post, f->ao }, b[3] = { f->fbo, f->post_fbo, f->ao_fbo };
+        p_glDeleteTextures(5, t); p_glDeleteFramebuffers(3, b);
     }
     p_glDeleteTextures(1, &final_tex); p_glDeleteFramebuffers(1, &final_fbo);
     if (held_tex) { p_glDeleteTextures(1, &held_tex); p_glDeleteFramebuffers(1, &held_fbo); held_tex = held_fbo = 0; held_w = held_h = 0; }
@@ -1199,6 +1250,7 @@ int gl_render_init(int scale) {
     g_scale = scale < 1 ? 1 : scale > max_scale() ? max_scale() : scale;
     prog_poly = program(VS_POLY, FS_POLY, 1);
     prog_post = program(VS_QUAD, FS_POST, 0);
+    prog_ao = program(VS_QUAD, FS_AO, 0);
     prog_comp = program(VS_QUAD, FS_COMP, 0);
     prog_copy = program(VS_QUAD, FS_COPY, 0);
     prog_piece = program(VS_QUAD, FS_PIECE, 0);
@@ -1206,7 +1258,7 @@ int gl_render_init(int scale) {
     prog_ghost = program(VS_QUAD, FS_GHOST, 0);
     prog_ff = program(VS_QUAD, FS_FF, 0);
     prog_ovl = program(VS_QUAD, FS_OVL, 0);
-    if (!prog_poly || !prog_post || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
+    if (!prog_poly || !prog_post || !prog_ao || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
     p_glGenVertexArrays(1, &vao_poly); p_glBindVertexArray(vao_poly);
     p_glGenBuffers(1, &vbo_poly); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_poly);
     GLsizei stride = VTX_FLOATS * sizeof(float);
@@ -1236,6 +1288,8 @@ int gl_render_init(int scale) {
         p_glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_T, wrap[i % 3]);
         p_glSamplerParameteri(samplers[9 + i], GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         p_glSamplerParameteri(samplers[9 + i], GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") || SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))
+            p_glSamplerParameteri(samplers[9 + i], 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, 8);   /* upscaled ground stays sharp into the distance */
         p_glSamplerParameteri(samplers[9 + i], GL_TEXTURE_WRAP_S, wrap[i / 3]);
         p_glSamplerParameteri(samplers[9 + i], GL_TEXTURE_WRAP_T, wrap[i % 3]);
     }
@@ -1339,7 +1393,7 @@ static int push_smooth(int* nv, const Poly* p, int bank, float alpha, float text
 #define ST_TRANS 0x40                    /* a translucent polygon is on it (its id: bits 0-4, of the DS's 0-5) */
 #define ST_MASKBIT 0x20                  /* marked by the latest shadow mask */
 #define ST_ID 0x1F
-typedef struct { int first, count; GLuint tex; int sampler; float tw, th; int translucent, depth_write, depth_eq, lines, pid, shadow, fog, alpha1, hd; } Batch;
+typedef struct { int first, count; GLuint tex; int sampler; float tw, th; int translucent, depth_write, depth_eq, lines, pid, shadow, fog, alpha1, hd, scene; } Batch;
 static Batch* g_batches; static int g_bcap;
 
 static void gl_vblank(void) {
@@ -1383,6 +1437,8 @@ static void gl_render_(const Frame3D* f) {
     g_half_w = (float)(256 + 2 * side) / 2.0f;
     uint16_t disp3d = IO16_(0x060);
     int textures_on = disp3d & 1;
+    float vm[16], vvp[4];
+    int shade = g_scene_shade && g_scale >= 2 && smooth_view(f->sm_bank, vm, vvp) && vvp[2] > 0 && vvp[3] > 0 && vm[0] != 0 && vm[5] != 0 && vm[11] != 0;
     /* vertices + batches */
     int nv = 0, nb = 0;
     for (int i = 0; i < f->n; i++) {
@@ -1410,11 +1466,12 @@ static void gl_render_(const Frame3D* f) {
         b.pid = (p->attr >> 24) & 63;
         b.fog = (p->attr >> 15) & 1;
         b.shadow = ((p->attr >> 4) & 3) == 3 ? (b.pid == 0 ? 1 : 2) : 0;   /* 1 the shadow's mask, 2 the shadow */
+        b.scene = shade && p->sm && smooth_is_scene(f->sm_bank, p->sm);
         b.first = nv;
         float a = wire ? 31.0f : (float)alpha;
         if (wire) {
             for (int k = 0; k < p->n; k++) { push_vertex(&nv, &p->v[k], a, p, (float)textured, -1, 7); push_vertex(&nv, &p->v[(k + 1) % p->n], a, p, (float)textured, -1, 7); }
-        } else if (!(p->sm && g_smooth_models && push_smooth(&nv, p, f->sm_bank, a, (float)textured))) {
+        } else if (!(p->sm && (g_smooth_models || g_smooth_scenery) && push_smooth(&nv, p, f->sm_bank, a, (float)textured))) {
             for (int k = 1; k + 1 < p->n; k++) {                  /* fan: (v0, vk, vk+1) */
                 int ext = 1 | (k + 2 == p->n ? 2 : 0) | (k == 1 ? 4 : 0);
                 push_vertex(&nv, &p->v[0], a, p, (float)textured, 0, ext);
@@ -1427,7 +1484,7 @@ static void gl_render_(const Frame3D* f) {
             Batch* l = &g_batches[nb - 1];
             if (l->tex == b.tex && l->sampler == b.sampler && l->translucent == b.translucent && l->depth_write == b.depth_write &&
                 l->depth_eq == b.depth_eq && l->lines == b.lines && l->first + l->count == b.first &&
-                (!b.translucent || (l->pid == b.pid && l->fog == b.fog)) && l->shadow == b.shadow && !b.shadow) { l->count += b.count; continue; }
+                (!b.translucent || (l->pid == b.pid && l->fog == b.fog)) && l->shadow == b.shadow && !b.shadow && l->scene == b.scene) { l->count += b.count; continue; }
         }
         if (nb == g_bcap) { g_bcap = g_bcap ? g_bcap * 2 : 1024; g_batches = realloc(g_batches, sizeof(Batch) * (size_t)g_bcap); }
         g_batches[nb++] = b;
@@ -1490,6 +1547,7 @@ static void gl_render_(const Frame3D* f) {
     GLint loc_softa = p_glGetUniformLocation(prog_poly, "u_softa");
     GLint loc_part = p_glGetUniformLocation(prog_poly, "u_part");
     p_glUniform1i(loc_part, 0);
+    GLint loc_scene = p_glGetUniformLocation(prog_poly, "u_scene");
     p_glEnable(GL_DEPTH_TEST);
     p_glActiveTexture(GL_TEXTURE0);
     int blend_on = (disp3d >> 3) & 1;
@@ -1513,6 +1571,7 @@ static void gl_render_(const Frame3D* f) {
         p_glUniform1i(loc_softa, softa);
         if (softa) { p_glActiveTexture(GL_TEXTURE5); p_glBindTexture(GL_TEXTURE_2D, b->tex); p_glBindSampler(5, samplers[b->sampler]); p_glActiveTexture(GL_TEXTURE0); }
         p_glUniform2f(loc_texsize, b->tw, b->th);
+        p_glUniform1i(loc_scene, b->scene);
         p_glUniform1i(loc_sharpa, (g_smooth || b->hd) && b->alpha1);
         p_glDepthFunc(b->depth_eq ? GL_EQUAL : GL_LESS);
         p_glDepthMask(b->depth_write ? GL_TRUE : GL_FALSE);
@@ -1595,6 +1654,27 @@ static void gl_render_(const Frame3D* f) {
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);
 
+    if (shade) {                                                 /* scenery shading, from the depth */
+        p_glBindFramebuffer(GL_FRAMEBUFFER, fb->ao_fbo);
+        p_glViewport(0, 0, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2);
+        p_glUseProgram(prog_ao);
+        p_glBindSampler(0, 0); p_glBindSampler(1, 0);
+        p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, fb->attr);
+        p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, fb->depth);
+        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_attr"), 0);
+        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_depth"), 1);
+        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_wbuf"), f->wbuf);
+        p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_px"), 9.0f * (float)g_scale);
+        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_zw"), vm[10], vm[14], vm[11], vm[15]);
+        /* from the picture back to the eye's space: the viewport undone, then the projection (its x and y shifts are left
+         * out: they lean the whole space a little, the same for everything in it) */
+        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_xy"), g_half_w * 2.0f / vvp[2] / vm[0], 192.0f / vvp[3] / vm[5], 0, 0);
+        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_rect"), -1, -1, 2, 2);
+        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_uv"), 0, 0, 1, 1);
+        p_glBindVertexArray(vao_quad);
+        p_glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+
     /* edge marking + fog -> post */
     p_glBindFramebuffer(GL_FRAMEBUFFER, fb->post_fbo);
     p_glViewport(0, 0, g_fb3_w, g_fb_h);
@@ -1603,6 +1683,9 @@ static void gl_render_(const Frame3D* f) {
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, fb->color); p_glBindSampler(0, 0);
     p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, fb->attr);
     p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, fb->depth);
+    p_glActiveTexture(GL_TEXTURE3); p_glBindTexture(GL_TEXTURE_2D, fb->ao); p_glBindSampler(3, 0);
+    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_ao"), 3);
+    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_shade"), shade);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_color"), 0);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_attr"), 1);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_depth"), 2);

@@ -887,6 +887,8 @@ static void settings_load(void) {
         else if (!strcmp(key, "widescreen_battle_hud")) g_hud = atoi(val) != 0;
         else if (!strcmp(key, "smooth_textures")) g_smooth = atoi(val) != 0;
         else if (!strcmp(key, "outlines")) g_gl_outline = !strcmp(val, "medium") ? 2 : !strcmp(val, "ds") ? 0 : 1;
+        else if (!strcmp(key, "smooth_scenery")) g_smooth_scenery = atoi(val) != 0;
+        else if (!strcmp(key, "scenery_shading")) g_scene_shade = atoi(val) != 0;
         else if (!strcmp(key, "smooth_models")) g_smooth_models = atoi(val) != 0;
         else if (!strcmp(key, "soft_shadows")) g_gl_soft_alpha = atoi(val) != 0;
         else if (!strcmp(key, "smooth_shading")) g_gl_soft_shade = atoi(val) != 0;
@@ -970,6 +972,8 @@ static void settings_save(void) {
     fprintf(f, "outlines = %s\n", g_gl_outline == 2 ? "medium" : g_gl_outline == 0 ? "ds" : "thin");
     fprintf(f, "# enhanced above 1x: shadows, glows and light with soft edges as a smooth gradient: 0 or 1\n");
     fprintf(f, "smooth_models = %d\n", g_smooth_models != 0);
+    fprintf(f, "smooth_scenery = %d\n", g_smooth_scenery != 0);
+    fprintf(f, "scenery_shading = %d\n", g_scene_shade != 0);
     fprintf(f, "soft_shadows = %d\n", g_gl_soft_alpha != 0);
     fprintf(f, "# enhanced above 1x: the shading on characters as a smooth ramp instead of the DS's steps: 0 or 1\n");
     fprintf(f, "smooth_shading = %d\n", g_gl_soft_shade != 0);
@@ -1184,6 +1188,8 @@ static int try_gl(void) {
     if (e) { g_scale3d = atoi(e); g_res_auto = 0; }
     if (getenv("DQIX_SMOOTH")) g_smooth = atoi(getenv("DQIX_SMOOTH")) != 0;   /* tests */
     if (getenv("DQIX_OUTLINE")) g_gl_outline = atoi(getenv("DQIX_OUTLINE"));   /* tests: 1 thin, 2 medium, 0 DS */
+    if (getenv("DQIX_SMOOTHSCENERY")) g_smooth_scenery = atoi(getenv("DQIX_SMOOTHSCENERY")) != 0;
+    if (getenv("DQIX_SCENESHADE")) g_scene_shade = atoi(getenv("DQIX_SCENESHADE")) != 0;
     if (getenv("DQIX_SMOOTHMODELS")) g_smooth_models = atoi(getenv("DQIX_SMOOTHMODELS")) != 0;   /* tests */
     if (getenv("DQIX_SOFTALPHA")) g_gl_soft_alpha = atoi(getenv("DQIX_SOFTALPHA"));   /* tests */
     if (getenv("DQIX_SOFTSHADE")) g_gl_soft_shade = atoi(getenv("DQIX_SOFTSHADE"));   /* tests */
@@ -1742,7 +1748,7 @@ static void report_window_shot(int w, int h) {
  * is on screen, nothing personal (no names, addresses or Wi-Fi ID). */
 static void settings_save(void);
 static void report_display(const char* dir) {
-    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
+    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
         "single_screen", "small_screen_corner", "small_screen_size", "small_screen_hidden", "small_screen_opacity", "swap_screens",
         "second_window", "second_window_fullscreen", "walk_any_direction", "fullscreen", "dslite_filter", "lcd_colors", "pixel_grid",
         "motion_blur", "backlight", "screen_gap", "console", "integer_scaling", "actual_size" };
@@ -2677,6 +2683,8 @@ static void menu_sync(void) {
     menu_check(MI_BATTLELOG, g_battle_log);
     menu_check(MI_EIREVEAL, enemy_info_reveal_all());
     for (int i = MI_CH_FIRST; i <= MI_CH_LAST; i++) { menu_check(i, cheats_checked(i)); menu_enable(i, cheats_available() || i == MI_CH_HELP); }
+    menu_check(MI_SMOOTH_SCENERY, g_smooth_scenery != 0); menu_enable(MI_SMOOTH_SCENERY, g_gl && !g_classic);
+    menu_check(MI_SCENE_SHADE, g_scene_shade != 0); menu_enable(MI_SCENE_SHADE, g_gl && !g_classic);
     menu_check(MI_SMOOTH_MODELS, g_smooth_models != 0); menu_enable(MI_SMOOTH_MODELS, g_gl && !g_classic);
     menu_check(MI_SOFT_SHADOWS, g_gl_soft_alpha != 0); menu_enable(MI_SOFT_SHADOWS, g_gl && !g_classic);
     menu_check(MI_SMOOTH_SHADE, g_gl_soft_shade != 0); menu_enable(MI_SMOOTH_SHADE, g_gl && !g_classic);
@@ -5079,6 +5087,14 @@ static void do_action(int id) {
     case MI_SMOOTH_MODELS:
         g_smooth_models = !g_smooth_models;
         notice("Smooth models: %s", g_smooth_models ? "on" : "off (the DS's own shapes)");
+        break;
+    case MI_SMOOTH_SCENERY:
+        g_smooth_scenery = !g_smooth_scenery;
+        notice("Smooth scenery: %s", g_smooth_scenery ? "on" : "off (the DS's own shapes)");
+        break;
+    case MI_SCENE_SHADE:
+        g_scene_shade = !g_scene_shade;
+        notice("Scenery shading: %s%s", g_scene_shade ? "on" : "off", g_scale3d < 2 && !g_res_auto ? " - shows at 2x and above" : "");
         break;
     case MI_SOFT_SHADOWS:
         g_gl_soft_alpha = !g_gl_soft_alpha;

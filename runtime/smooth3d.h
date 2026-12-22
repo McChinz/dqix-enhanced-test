@@ -11,10 +11,16 @@
 #pragma once
 #include <stdint.h>
 
-extern int g_smooth_models;               /* the setting */
+extern int g_smooth_models;               /* the settings */
+/* ...and scenery (Graphics > Smooth scenery): it comes without normals, so they are worked out from its polygons. Only what
+ * is clearly round curves (trunks, pillars, rocks, towers). The ground never does: characters and their shadows are placed
+ * on the flat one. Nor does a wall with something lying on it (a window, a sign), or a neighbour's corner halfway along an
+ * edge. All of this fades in by degrees, so nothing flips between two shapes as the camera moves. */
+extern int g_smooth_scenery;
+extern int g_scene_shade;                 /* Graphics > Scenery shading (drawn by gl_render.c; needs the view from here) */
 #define SMOOTH_MAX_LEVEL 5
 
-typedef struct { float eye[3], n[3], at[5]; int sent; } SmCorner;   /* at: colour (0..31), texel; sent: a normal came with it */
+typedef struct { float eye[3], n[3], at[5], up[3]; int sent; } SmCorner;   /* at: colour (0..31), texel; sent: a normal came with it; up: the model's own up */
 
 /* gpu3d.c, as polygons arrive. bank: 0 or 1, the list being filled */
 void smooth_clear(int bank);
@@ -25,5 +31,7 @@ void smooth_prepare(int bank);            /* a list is about to be drawn: the po
  * how many vertices (three each), 0 if nothing of it curves (draw it as it is). pos: clip x, y, z, w as gl_render.c sends
  * them; at: as SmCorner; bary: the weights of the big triangle's corners; ext: which of its edges are the polygon's. */
 typedef struct { float pos[4], at[5], bary[3]; int ext; } SmVtx;
+int smooth_is_scene(int bank, int id);     /* seen in perspective, and not cel-shaded: takes scenery shading */
+int smooth_view(int bank, float m[16], float vp[4]);   /* the projection most of the picture uses; 0: none in perspective */
 #define SMOOTH_MAX_VTX (2 * 3 * SMOOTH_MAX_LEVEL * SMOOTH_MAX_LEVEL)
 int smooth_polygon(int bank, int id, int level, float half_w, float side, SmVtx* out);
