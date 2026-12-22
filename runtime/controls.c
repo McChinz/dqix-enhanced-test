@@ -72,6 +72,11 @@ void controls_defaults(void) {
     /* the controller by position (like a DS): right = A, bottom = B, top = X, left = Y */
     g_ctl_pad[CA_A] = SDL_CONTROLLER_BUTTON_B; g_ctl_pad[CA_B] = SDL_CONTROLLER_BUTTON_A;
     g_ctl_pad[CA_X] = SDL_CONTROLLER_BUTTON_Y; g_ctl_pad[CA_Y] = SDL_CONTROLLER_BUTTON_X;
+#ifdef DQIX_MOBILE
+    /* Android handhelds (the Retroid) have the DS's own order and report their buttons by what is printed on them: A is A */
+    g_ctl_pad[CA_A] = SDL_CONTROLLER_BUTTON_A; g_ctl_pad[CA_B] = SDL_CONTROLLER_BUTTON_B;
+    g_ctl_pad[CA_X] = SDL_CONTROLLER_BUTTON_X; g_ctl_pad[CA_Y] = SDL_CONTROLLER_BUTTON_Y;
+#endif
     g_ctl_pad[CA_L] = SDL_CONTROLLER_BUTTON_LEFTSHOULDER; g_ctl_pad[CA_R] = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
     g_ctl_pad[CA_START] = SDL_CONTROLLER_BUTTON_START; g_ctl_pad[CA_SELECT] = SDL_CONTROLLER_BUTTON_BACK;
     g_ctl_pad[CA_MENU] = SDL_CONTROLLER_BUTTON_GUIDE;                 /* (Home / Guide; or Select + Start together) */
@@ -91,10 +96,17 @@ void controls_key_name(int key, char* out, size_t n) {
 }
 
 static const struct { int pad; const char* ini; const char* name; } PADS[] = {
+#ifdef DQIX_MOBILE
+    { SDL_CONTROLLER_BUTTON_A, "a", "A" },
+    { SDL_CONTROLLER_BUTTON_B, "b", "B" },
+    { SDL_CONTROLLER_BUTTON_X, "x", "X" },
+    { SDL_CONTROLLER_BUTTON_Y, "y", "Y" },
+#else
     { SDL_CONTROLLER_BUTTON_B, "b", "Right face button" },
     { SDL_CONTROLLER_BUTTON_A, "a", "Bottom face button" },
     { SDL_CONTROLLER_BUTTON_Y, "y", "Top face button" },
     { SDL_CONTROLLER_BUTTON_X, "x", "Left face button" },
+#endif
     { SDL_CONTROLLER_BUTTON_BACK, "back", "Back / Select" },
     { SDL_CONTROLLER_BUTTON_GUIDE, "guide", "Home / Guide" },
     { SDL_CONTROLLER_BUTTON_START, "start", "Start" },
@@ -240,6 +252,14 @@ void controls_load(void) {
         g_ctl_key[a][0] = parse_key(f1); g_ctl_key[a][1] = parse_key(f2); g_ctl_pad[a] = parse_pad(f3);
     }
     fclose(f);
+#ifdef DQIX_MOBILE
+    /* version 4: the first test build had the face buttons the other way round; a file that still has them so gets the right ones */
+    if (version < 4 && g_ctl_pad[CA_A] == SDL_CONTROLLER_BUTTON_B && g_ctl_pad[CA_B] == SDL_CONTROLLER_BUTTON_A &&
+        g_ctl_pad[CA_X] == SDL_CONTROLLER_BUTTON_Y && g_ctl_pad[CA_Y] == SDL_CONTROLLER_BUTTON_X) {
+        g_ctl_pad[CA_A] = SDL_CONTROLLER_BUTTON_A; g_ctl_pad[CA_B] = SDL_CONTROLLER_BUTTON_B;
+        g_ctl_pad[CA_X] = SDL_CONTROLLER_BUTTON_X; g_ctl_pad[CA_Y] = SDL_CONTROLLER_BUTTON_Y;
+    }
+#endif
     /* new in version 2 (v32): the Share button takes a screenshot, unless that button already has a job */
     if (version < 2 && g_ctl_pad[CA_SHOT] == CTL_NONE && controls_pad_owner(SDL_CONTROLLER_BUTTON_MISC1) < 0) g_ctl_pad[CA_SHOT] = SDL_CONTROLLER_BUTTON_MISC1;
     /* new in version 3 (v34): ` opens the in-game menu; the textures' comparison (it had `) moves to \ */
@@ -255,7 +275,11 @@ void controls_save(void) {
     FILE* f = fopen(INI, "w");
     if (!f) return;
     fprintf(f, "# Dragon Quest IX controls (Game > Controls on Windows). The game writes this file.\n");
+#ifdef DQIX_MOBILE
+    fprintf(f, "# version 4\n");
+#else
     fprintf(f, "# version 3\n");
+#endif
     fprintf(f, "# action = key | second key | controller button\n");
     fprintf(f, "# Keys by name (X, Return, Left Shift, F9, -, Ctrl+R), or none.\n");
     fprintf(f, "# Controller (by position): a (bottom) b (right) x (left) y (top) back guide start leftstick rightstick\n");

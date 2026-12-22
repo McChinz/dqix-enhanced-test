@@ -329,6 +329,9 @@ void ingame_menu_pad(SDL_GameController* p, int* action, uint32_t now_ms) {
         if (sy != hy) { hy = sy; if (sy) { my = sy; ny = now_ms + 380; } } else if (sy && (int32_t)(now_ms - ny) >= 0) { my = sy; ny = now_ms + 90; }
         int st = SDL_GameControllerGetButton(p, SDL_CONTROLLER_BUTTON_START), yb = SDL_GameControllerGetButton(p, SDL_CONTROLLER_BUTTON_Y),
             xb = SDL_GameControllerGetButton(p, SDL_CONTROLLER_BUTTON_X);
+#ifdef DQIX_MOBILE
+        { int t = yb; yb = xb; xb = t; }                             /* (X is the top one there, Y the left one: controls.c) */
+#endif
         static int was_st = 1, was_yb = 1, was_xb = 1;
         if (g_txt.on) {
             if (mx || my) txt_move(mx, my);

@@ -9,7 +9,10 @@ connected) is assumed; the touch screen is the DS's.
 
 1. Install the APK (the *Android* workflow's result on GitHub, or build it as below).
 2. **Add a ROM**: your own USA or European Dragon Quest IX (`.nds`, or a `.zip` with it inside).
-3. **Play**. Start + Select, or Back, opens the menu; **View > Single screen** shows one screen.
+3. **Play**. Start + Select, or Back, opens the menu; **View > Single screen** shows one screen. While you name a character, the keyboard is shown whole in every layout: tap it, or use the D-pad.
+
+The buttons go by their letters: A confirms, B goes back, as on the DS and the Retroid. For a controller with the Xbox
+order, change them in **Game > Controls**.
 
 **Water's Edition** ([Water130](https://github.com/Water130/Dragon-Quest-IX-Waters-Edition)): add the unpatched European
 ROM, download the mod's `.xdelta`, then **Apply a patch**. It becomes a second game in the list with a save of its own. The

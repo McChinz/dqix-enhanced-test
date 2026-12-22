@@ -54,10 +54,10 @@ def blz(data):
     return bytes(out) + b"\xff" * pad + struct.pack("<II", (8 + pad) << 24 | enc, n - enc)
 
 
-def make_rom(path, high, overlay):
+def make_rom(path, high, overlay, naming=False):
     d = tempfile.mkdtemp(prefix="direct_")
     h = ["-DHIGH"] if high else []
-    sh("clang", *FLAGS, "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
+    sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
     open(f"{d}/l.ld", "w").write(LD)
     sh("ld.lld", "-T", f"{d}/l.ld", f"{d}/s.o", f"{d}/a.o", "-o", f"{d}/a.elf")
@@ -84,7 +84,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok

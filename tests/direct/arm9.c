@@ -67,6 +67,17 @@ void main9(void) {
     R16(0x04000304) = 0x820F; R32(0x04000000) = 0x00010108; R32(0x04001000) = 0x00010000;
     R32(0x04000060) = 0; R32(0x04000350) = 0x1F0000 | 0x2108; R16(0x04000354) = 0x7FFF;
     R16(0x05000400) = 0x7C1F;
+#ifdef NAMING
+    /* the touch screen like the game's naming screen (boxes only): frontend_sdl.c, name_kb_update */
+    R16(0x04000304) = 0x820F; *(volatile u8*)0x04000242 = 0x84;
+    R32(0x04001000) = 0x00010805; R16(0x0400100E) = 0x4084; R16(0x04001030) = 0x100; R16(0x04001032) = 0; R16(0x04001034) = 0; R16(0x04001036) = 0x100;
+    R32(0x04001038) = 0; R32(0x0400103C) = 0;
+    for (int y = 0; y < 192; y++) for (int x = 0; x < 256; x++) {
+        int dark = (y >= 8 && y < 25 && ((x >= 12 && x < 98) || x >= 118)) || (y >= 31 && y < 51 && x >= 78 && x < 178) || (y >= 52 && y < 156 && x >= 12 && x < 244);
+        int key = y >= 56 && y < 152 && x >= 16 && x < 240 && (x & 15) > 2 && (x & 15) < 13 && (y & 15) > 2 && (y & 15) < 13;
+        R16(0x06200000 + (u32)(y * 256 + x) * 2) = (u16)(0x8000 | (key ? 0x7FFF : dark ? 0x1084 : 10 << 10 | 19 << 5 | 25));
+    }
+#endif
     /* interrupts */
     R32(0x027E3FFC) = (u32)irq_entry;
     tmain.id = 1; tmain.state = 1; tmain.next = 0;

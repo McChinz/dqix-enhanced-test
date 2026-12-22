@@ -378,6 +378,7 @@ static int g_eq_panel, g_eq_screen, g_eq_slot = -1;                           /*
 static int g_big_plain, g_big_top;                                /* dynamic widescreen: the big screen 4:3 at the right (and whether it is the top one) */
 static float g_crop[2] = { 0, 192 };                            /* ...to these rows (movie_crop_update) */
 static int g_cgui;                                                /* character creation as its own screen (cgui_update): 0 off, 1 steps 1-7, 2 the name, 3 its question, 4 the hero's flight */
+static int g_name_kb;                                             /* the touch screen is the keyboard for a name (name_kb_update): shown whatever the layout */
 static int g_cgui_box[4];                                         /* ...the step's own panel on the bottom screen: x, y, w, h */
 static uint64_t g_logo_end = (uint64_t)-1;                        /* when the logos last ended (the title next: movie_crop_update) */
 static int g_logo_on;                                             /* the companies' logos at the start: side by side (logo_update) */
@@ -449,6 +450,9 @@ static int wide_side_target(void) {
  * settings.ini: the old way. Elsewhere SDL's own (a borderless window of the desktop's size). */
 static void window_fullscreen(SDL_Window* w, int on) {
     if (!w) return;
+#if defined(DQIX_MOBILE) && !defined(__ANDROID__)
+    if (getenv("DQIX_WINSIZE")) return;                          /* tests: the size asked for */
+#endif
 #ifdef _WIN32
     if (!g_fs_exclusive) {
         if (on) {
@@ -476,6 +480,9 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
     memset(v, 0, sizeof *v);
     int two = g_gl && g_two && !g_side_by_side && !g_single;
     int wide = g_gl && g_wide && !g_side_by_side && !two && !g_scene_stack;
+    /* naming someone: the keyboard is on the touch screen, which single screen hides (and which is small beside the hero
+     * otherwise). It is shown whole, in the middle; on a phone always, big enough to tap. */
+    int naming = !second && ((g_name_kb && g_cgui != 2) || (MOBILE && g_cgui == 2));
     int single = g_single && !wide;                               /* one screen (in widescreen the left trigger hides the small one instead) */
     int corner = g_gl && g_corner && !g_side_by_side && !wide && !two && !single;
     int shell = g_gl && g_opt.shell && !g_side_by_side && !corner && !wide && !two && !single && !(g_wide && g_scene_stack);   /* (a movie in widescreen: plain stacked, no console) */
@@ -502,7 +509,10 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
          * shows it big in the middle (g_peek). */
         float S = (float)wide_side_target();
         int pop = g_wide_pop;                                     /* the small screen in the second window */
-        int dyn = g_wide_dyn && !pop && !g_small_hide && !g_peek;
+        int dyn_any = g_wide_dyn && !pop && !g_peek;
+        int hide = g_small_hide && !g_cg_chargen;                 /* (making a character needs the touch screen: single screen waits) */
+        int peek = g_peek || (naming && (which == 0) != flip);    /* (the touch screen big already: nothing to do) */
+        int dyn = dyn_any && !hide && !peek;
         float t = 1.0f;                                           /* (the field no longer slides: the game's windows move instead, gl_set_ui_shift) */
         v->cw = 256 + 2 * S; v->ch = 192;
         int topbig = (which == 0) != flip;
@@ -516,8 +526,8 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
         big[1] = 0; big[3] = 192;
         /* the DS's picture 4:3 at the right with black beside it (a screen of its own, like character
          * creation): its art beside it when there is some for it (backdrops/chargen.png, chargen_update) */
-        g_big_plain = dyn && !(which >= 0 && !flip && !(dyn && (g_ui_plain || g_menu_after > 0))); g_big_top = topbig;
-        if (g_gl && g_big_plain && g_cg_cur >= 0 && (g_bd_alpha2[0] > 0 || g_bd_white2[0] > 0)) {
+        g_big_plain = dyn_any && !(which >= 0 && !flip && !(g_ui_plain || g_menu_after > 0)); g_big_top = topbig;
+        if (g_gl && dyn && g_big_plain && g_cg_cur >= 0 && (g_bd_alpha2[0] > 0 || g_bd_white2[0] > 0)) {
             float k = (float)g_bd_h_of[g_cg_cur] / 192.0f;
             v->bd[2] = (float)g_bd_w_of[g_cg_cur] / k; v->bd[3] = 192; v->bd[0] = big[0] + 256 - v->bd[2]; v->bd[1] = 0;
             v->bd_which = g_cg_cur; v->bd_pix = 48; v->bd_scr[0] = big[0]; v->bd_scr[1] = 0; v->bd_scr[2] = 256; v->bd_scr[3] = 192;
@@ -536,14 +546,14 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
         if (g_small_blank && t > 0.99f) small[2] = small[3] = 0;   /* black (battle intros, fades): leave the field whole */
         v->front = small == v->bot;                               /* the small one in front */
         v->alpha = 1.0f + (g_small_alpha - 1.0f) * t;            /* see-through (O) while it is over the field */
-        if (g_small_hide && !pop) small[2] = small[3] = 0;
-        if (g_peek && !pop) { small[0] = (v->cw - 256) / 2; small[1] = 0; small[2] = 256; small[3] = 192; v->alpha = 1.0f; }   /* the other screen, whole */
+        if (hide && !pop) small[2] = small[3] = 0;
+        if (peek && !pop) { small[0] = (v->cw - 256) / 2; small[1] = 0; small[2] = 256; small[3] = 192; v->alpha = 1.0f; }   /* the other screen, whole */
         if (pop) {                                                /* first window: the field alone; second: the small screen, whole */
             v->alpha = 1.0f;
             if (second) { v->cw = 256; v->ch = 192; big[0] = big[1] = big[2] = big[3] = 0; small[0] = small[1] = 0; small[2] = 256; small[3] = 192; }
             else small[0] = small[1] = small[2] = small[3] = 0;
         }
-        if (g_gl && dyn && !topbig && g_big_plain && g_eq_screen && !second && !g_peek && !pop && big[0] >= 40) {
+        if (g_gl && dyn && !topbig && g_big_plain && g_eq_screen && !second && !peek && !pop && big[0] >= 40) {
             /* Equip as its own screen (equip.png shown, the item's panel on the top screen: equip_panel_update):
              * the panel cut into its parts down the left, beside the hero (the user's layout) */
             small[0] = small[1] = small[2] = small[3] = 0;               /* (no small screen while its art shows: not while the panel fades in or out either) */
@@ -563,7 +573,7 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
             }
             #undef EQ_PIECE
         } else
-        if (g_gl && g_cgui && dyn && topbig && (g_cgui == 4 || (g_big_plain && g_cg_chargen)) && !second && !g_peek && !pop) {
+        if (g_gl && g_cgui && dyn && topbig && (g_cgui == 4 || (g_big_plain && g_cg_chargen)) && !second && !peek && !pop) {
             /* character creation as its own screen (cgui_update): pieces of the touch screen around the hero */
             small[0] = small[1] = small[2] = small[3] = 0;
             #define CG_PIECE(sx, sy, sw, sh, dx, dy, k, see, mode) do { if (v->npiece < GL_MAX_PIECES) {                 v->piece_mode[v->npiece] = (mode); float* q_ = v->piece[v->npiece++];                 q_[4] = 1; q_[5] = (sx); q_[6] = (sy); q_[7] = (sw); q_[8] = (sh);                 q_[0] = (dx); q_[1] = (dy); q_[2] = (sw) * (k); q_[3] = (sh) * (k); q_[9] = (see); } } while (0)
@@ -591,7 +601,7 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
             }
             #undef CG_PIECE
         } else
-        if (which == 0 && (g_hud_n > 0 || g_hud_win[2]) && !g_peek && !(g_small_hide && !pop)) {
+        if (which == 0 && (g_hud_n > 0 || g_hud_win[2]) && !peek && !(hide && !pop)) {
             /* Battle HUD: the commands screen cut into its panels, over the 3D,
              * stacked in the bottom left at half size: the one whose turn it
              * is (the tall panel, with the commands) on top, the others below
@@ -689,7 +699,7 @@ static void canvas_layout_for(GlPresent* v, int ww, int wh, int second) {
     if (!wide) { v->top[2] = v->bot[2] = 256; v->top[3] = v->bot[3] = 192; }
     if (corner) { v->top[2] = 256.0f / 3; v->top[3] = 64; }
     if (two || single) {                                         /* this window's screen: the bottom one in the first, unless swapped */
-        int sw = g_swap != flip;
+        int sw = !naming && g_swap != flip;
         float* off = (second ? !sw : sw) ? v->bot : v->top;
         off[0] = off[1] = off[2] = off[3] = 0;
     } else if (((g_swap && !(g_gl && g_wide && !g_side_by_side)) != flip) && !wide) {   /* F9: the screens trade places
@@ -2181,6 +2191,23 @@ static void cgui_update(int a_on_top) {
         gl_set_piece_mask(m);
     }
 }
+/* The keyboard for a name, told from the touch screen alone, in any layout: the steps' numbers and the title across the
+ * top, the keys down to row 150, and the parchment they lie on beside the name's box (rows 34-48). */
+static void name_kb_update(int a_on_top) {
+    static int seen, gone;
+    const uint32_t* px = g_engine_out[a_on_top ? 1 : 0];
+    int top = 0, keys = 0, paper = 0;
+    for (int y = 9; y < 24; y += 2) {
+        for (int x = 120; x < 248; x += 2) top += !cg_parch(px[y * 256 + x]);       /* of 512 */
+    }
+    for (int y = 130; y < 150; y += 2) for (int x = 20; x < 236; x += 4) keys += !cg_parch(px[y * 256 + x]);   /* of 540 */
+    for (int y = 34; y < 48; y += 2) {
+        for (int x = 18; x < 66; x += 4) paper += cg_parch(px[y * 256 + x]);         /* of 84 each side */
+        for (int x = 192; x < 240; x += 4) paper += cg_parch(px[y * 256 + x]);
+    }
+    int is = !g_menu_on && !g_title_on && !g_logo_on && top > 220 && keys > 378 && paper > 118;
+    if (is) { gone = 0; if (++seen >= 3) g_name_kb = 1; } else { seen = 0; if (++gone >= 3) g_name_kb = 0; }
+}
 static void logo_update(int a_on_top) {
     (void)a_on_top;
     extern uint64_t overlays_loaded_mask(void);
@@ -2447,6 +2474,7 @@ static void present_gl(void) {
     chargen_update((pow >> 15) & 1);
     logo_update((pow >> 15) & 1);
     cgui_update((pow >> 15) & 1);
+    name_kb_update((pow >> 15) & 1);
     gl_dump_hook();
     test_hooks();
     {   /* widescreen: the small screen see-through (O), but solid while the mouse is on it */
