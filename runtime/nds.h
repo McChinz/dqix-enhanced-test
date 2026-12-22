@@ -49,12 +49,21 @@ static inline uint32_t usa_main(uint32_t a) {
 }
 
 /* ---- memory ---- */
-#define MAIN_RAM_SIZE (4u << 20)
+/* 4 MB on a DS. A ROM hack can be made for the 8 MB of a debug unit (Water's Edition): main.c
+ * looks at the ROM and sets the size before anything runs (rom_wants_8mb, romscan.c). */
+#define MAIN_RAM_MAX  (8u << 20)
+extern uint32_t g_main_ram_size;
+#define MAIN_RAM_SIZE g_main_ram_size
 #define ITCM_SIZE     0x8000u
 #define DTCM_SIZE     0x4000u
 #define SWRAM_SIZE    0x8000u
 #define WRAM7_SIZE    0x10000u
-extern uint8_t g_main_ram[MAIN_RAM_SIZE];
+extern uint8_t g_main_ram[MAIN_RAM_MAX];
+/* romscan.c: what the ROM says about itself */
+int rom_wants_8mb(void);          /* its own code is loaded above the DS's 4 MB */
+int rom_is_hack(void);            /* the same test: features that read the game's own tables stay off */
+uint32_t rom_blz_size(const uint8_t* in, uint32_t n);
+int rom_blz_unpack(const uint8_t* in, uint32_t n, uint8_t* out, uint32_t outn);
 #define EXTRA_RAM_SIZE (16u << 20)
 extern uint8_t* g_extra_ram;
 uint32_t mem_extra(void);   /* mem.c: memory beyond the DS's for mods (its address: 0x08000000, EXTRA_RAM_SIZE) */

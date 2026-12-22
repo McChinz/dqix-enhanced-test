@@ -13,7 +13,7 @@ int g_tx_any;
  * One TxTag per nibble, allocated a 4 KB page at a time (only canvases and
  * the VRAM they are copied to ever get any). */
 #define TX_PAGE 4096u
-#define TX_RAM_PAGES (MAIN_RAM_SIZE / TX_PAGE)
+#define TX_RAM_PAGES (MAIN_RAM_MAX / TX_PAGE)
 #define TX_VRAM_PAGES ((sizeof g_vram + TX_PAGE - 1) / TX_PAGE)
 TxTag* g_tx_ram_pages[TX_RAM_PAGES];
 #define g_ram_pages g_tx_ram_pages

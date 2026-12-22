@@ -45,11 +45,12 @@ int tx_is_shadow(const TxInst* in, int eng);
 
 /* any write to main RAM / VRAM by the game: forget the tags of those bytes */
 void tx_forget(uint32_t addr, int size);
+extern uint32_t g_main_ram_size;              /* mem.c */
 extern TxTag* g_tx_ram_pages[];               /* per 4 KB of main RAM (NULL: no tags) */
 static inline void tx_write(uint32_t addr, int size) {
     if (__builtin_expect(g_tx_any, 0)) {
         if ((addr >> 24) == 0x02) {               /* (an aligned write stays in its page) */
-            TxTag* pg = g_tx_ram_pages[(addr & 0x3FFFFFu) >> 12];
+            TxTag* pg = g_tx_ram_pages[(addr & (g_main_ram_size - 1)) >> 12];
             if (pg) { TxTag* t = &pg[(addr & 0xFFFu) * 2]; for (int i = 0; i < size * 2; i++) t[i].inst = 0; }
         } else if ((addr >> 24) == 0x06) tx_forget(addr, size);
     }

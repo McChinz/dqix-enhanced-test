@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nds.h"
+#include "mobile.h"
 #include "bios_tables.h"
 #define LZ_COST_DEFAULT 0
 static void bios_cost(Core* k, uint32_t units, uint32_t per);
@@ -396,6 +397,10 @@ _Noreturn void rt_fatal(const char* fmt, ...) {
     char reason[600];
     snprintf(reason, sizeof reason, "crash: %s", msg);
     report_write(reason);
+#ifdef DQIX_MOBILE
+    snprintf(reason, sizeof reason, "The game stopped:\n\n%s\n\n(frame %llu; details are in last-run.log)", msg, (unsigned long long)g_frame);
+    mobile_exit(1, reason);
+#endif
     rt_exit(1);
 }
 

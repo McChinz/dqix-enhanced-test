@@ -6,7 +6,8 @@
 #include "nds.h"
 #include "text_hd.h"
 
-uint8_t g_main_ram[MAIN_RAM_SIZE];
+uint8_t g_main_ram[MAIN_RAM_MAX];
+uint32_t g_main_ram_size = 4u << 20;
 uint8_t g_itcm[ITCM_SIZE];
 uint8_t g_dtcm[DTCM_SIZE];
 uint8_t g_swram[SWRAM_SIZE];
@@ -255,7 +256,7 @@ uint8_t vram_bank_cnt(int b) { return g_io[0x240 + b + (b >= 7 ? 1 : 0)]; }
 /* snapshots (snapshot.h): all the memory. The mapping of VRAM follows from the registers: vram_remap() after the load. */
 #include "snapshot.h"
 void mem_snap(Snap* s) {
-    snap_bytes(s, g_main_ram, sizeof g_main_ram); snap_bytes(s, g_itcm, sizeof g_itcm); snap_bytes(s, g_dtcm, sizeof g_dtcm);
+    snap_bytes(s, g_main_ram, MAIN_RAM_SIZE); snap_bytes(s, g_itcm, sizeof g_itcm); snap_bytes(s, g_dtcm, sizeof g_dtcm);
     snap_bytes(s, g_swram, sizeof g_swram); snap_bytes(s, g_wram7, sizeof g_wram7);
     snap_bytes(s, g_palette, sizeof g_palette); snap_bytes(s, g_oam, sizeof g_oam); snap_bytes(s, g_vram, sizeof g_vram);
     SNAP(s, g_dtcm_base); SNAP(s, g_itcm_enabled); SNAP(s, g_dtcm_enabled);

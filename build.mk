@@ -21,12 +21,17 @@ PORTABLE += -D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE
 endif
 
 RT = $(wildcard runtime/*.c)
-RT := $(filter-out runtime/stub_runtime.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_win32.c runtime/menu_items.c runtime/menu_ingame.c runtime/chat.c runtime/controls.c runtime/discord.c runtime/modstore.c runtime/exe_main.c,$(RT)) runtime/frontend_$(FRONTEND).c
+RT := $(filter-out runtime/mobile.c runtime/stub_runtime.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_win32.c runtime/menu_items.c runtime/menu_ingame.c runtime/chat.c runtime/controls.c runtime/discord.c runtime/modstore.c runtime/exe_main.c,$(RT)) runtime/frontend_$(FRONTEND).c
 
 ifeq ($(FRONTEND),sdl)
 SDL_CFLAGS ?= $(shell sdl2-config --cflags)
 SDL_LIBS ?= $(shell sdl2-config --libs)
 RT += runtime/gl_render.c runtime/menu_win32.c runtime/menu_items.c runtime/menu_ingame.c runtime/chat.c runtime/controls.c runtime/discord.c runtime/modstore.c
+endif
+# MOBILE=1 (with FRONTEND=sdl, DIRECT=1): the Android app's build, tried on a PC (tests/direct)
+ifeq ($(MOBILE),1)
+RT += runtime/mobile.c
+DEFS += -DDQIX_MOBILE
 endif
 # macOS: the menu bar in the Mac's own bar (Objective-C)
 ifeq ($(FRONTEND)$(shell uname -s),sdlDarwin)
@@ -66,12 +71,19 @@ endif
 
 GENOBJ = $(patsubst $(GEN)/%.c,$(OBJ)/gen/%.o,$(wildcard $(GEN)/*.c))
 GEN7OBJ = $(patsubst $(GEN7)/%.c,$(OBJ)/gen7/%.o,$(wildcard $(GEN7)/*.c))
+# DIRECT=1: no generated code; the interpreter runs the game from the ROM (runtime/direct.h)
+ifeq ($(DIRECT),1)
+GENOBJ =
+GEN7OBJ =
+DEFS += -DDQIX_DIRECT
+endif
 RTOBJ = $(patsubst runtime/%.c,$(OBJ)/rt/%.o,$(RT))
 
 # RES: optional extra objects for the program only, e.g. the Windows icon
 # resource the build makes from the ROM (tools/rom_icon.py)
 RES ?=
-$(OUT): $(GENOBJ) $(GEN7OBJ) $(RTOBJ) $(MACOBJ) $(SLIRPOBJ) $(OBJ)/rt/exe_main.o $(RES)
+EXE_MAIN = $(if $(MOBILE),,$(OBJ)/rt/exe_main.o)
+$(OUT): $(GENOBJ) $(GEN7OBJ) $(RTOBJ) $(MACOBJ) $(SLIRPOBJ) $(EXE_MAIN) $(RES)
 	$(CC) -o $@ $^ $(SDL_LIBS) -lm $(NET_LIBS) $(SYS_LIBS) $(LDFLAGS)
 
 # The game as a library (CORE=dqixcore.dll / dqixcore.so): in a session the
@@ -117,6 +129,10 @@ $(OBJ)/rt/controls.o: runtime/controls.c runtime/controls.h
 $(OBJ)/rt/modstore.o: runtime/modstore.c runtime/modstore.h runtime/download.h runtime/unzip.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -g -Wall -Wno-unused-parameter $(PIC) $(PORTABLE) $(SDL_CFLAGS) $(DEFS) -Iruntime -c $< -o $@
+
+$(OBJ)/rt/mobile.o: runtime/mobile.c runtime/mobile.h runtime/ctx.h
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -g -Wall $(PIC) $(PORTABLE) $(SDL_CFLAGS) $(DEFS) -Iruntime -c $< -o $@
 
 $(OBJ)/rt/discord.o: runtime/discord.c runtime/discord.h
 	@mkdir -p $(dir $@)

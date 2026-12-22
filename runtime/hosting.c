@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nds.h"
+#include "mobile.h"
 #undef getenv
 
 #ifdef _WIN32
@@ -41,6 +42,9 @@ _Noreturn void rt_exit(int code) {
         air_leave_now();
         g_host->exit_console(code);                             /* doesn't come back */
     }
+#ifdef DQIX_MOBILE
+    mobile_exit(code, NULL);
+#endif
     exit(code);
 }
 

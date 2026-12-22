@@ -68,6 +68,21 @@
 #endif
 
 #define DS_FPS 59.8261
+#ifdef DQIX_MOBILE
+#include "mobile.h"
+#define MOBILE 1
+/* the game calls these from its threads' stacks; the work is done on the app's own (mobile.h) */
+static int g_init_argc; static char** g_init_argv;
+static void frontend_init_here(int argc, char** argv);
+static void frontend_frame_here(void);
+static void init_on_host(void) { frontend_init_here(g_init_argc, g_init_argv); }
+void frontend_init(int argc, char** argv) { g_init_argc = argc; g_init_argv = argv; host_call(init_on_host); }
+void frontend_frame(void) { host_call(frontend_frame_here); }
+#else
+#define MOBILE 0
+#define frontend_init_here frontend_init
+#define frontend_frame_here frontend_frame
+#endif
 
 static SDL_Window* g_win;
 static SDL_Renderer* g_ren;
@@ -1138,7 +1153,15 @@ static int try_gl(void) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);   /* macOS: core 3.2+ only this way (gives 4.1) */
 #endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    g_win = SDL_CreateWindow("Dragon Quest IX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 256 * g_scale, 384 * g_scale,
+    int ww = 256 * g_scale, wh = 384 * g_scale;
+#ifdef DQIX_MOBILE
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);          /* OpenGL ES 3.1 (or newer) */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    gl_render_set_es(1);
+    ww = 1920; wh = 1080;
+    if (getenv("DQIX_WINSIZE")) sscanf(getenv("DQIX_WINSIZE"), "%dx%d", &ww, &wh);   /* tests */
+#endif
+    g_win = SDL_CreateWindow("Dragon Quest IX", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh,
                              SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!g_win) return 0;
     g_glctx = SDL_GL_CreateContext(g_win);
@@ -1260,7 +1283,10 @@ static int g_cap_action;
 static int controls_ingame(void);
 static void capture_key(SDL_Scancode k, Uint16 mod);
 static void capture_pad(int pad);
-void frontend_init(int argc, char** argv) {
+#ifdef DQIX_MOBILE
+static
+#endif
+void frontend_init_here(int argc, char** argv) {
     (void)argc; (void)argv;
     SDL_SetMainReady();
     g_report_perf = perf_write;
@@ -1275,13 +1301,15 @@ void frontend_init(int argc, char** argv) {
         settings_load();
         if (!g_wireless.mac_set && !g_headless) { wireless_mac_new(); settings_save(); }
     }
+    if (MOBILE) { g_fullscreen = 1; g_two = 0; g_wide_pop = 0; g_count_me = 0; g_research = 0; g_research_asked = 1; g_update_auto = 0; }   /* (one window; nothing is sent to the PC project's server) */
+    if (rom_is_hack()) { g_transmog = 0; g_enemy_info = 0; g_battle_log = 0; }   /* they read the original game's tables */
     wireless_apply(1);                                          /* read by firmware_init */
     if (!g_headless) { char md[300]; modstore_folder(g_mus_in_use, md, sizeof md); music_set_folder(md); music_set_volume(g_mus_vol); music_enable(g_mus_pack); }   /* music packs (music.c; off in replays and sessions) */
     if (!g_headless) { transmog_folder(); transmog_readme_write(); transmog_set_item_names(tm_name_for); transmog_load(TM_DIR "/wearing.ini"); transmog_enable(g_transmog); }   /* transmog (transmog.c; off in replays and sessions) */
     mods_folder();                                              /* the mods' folders: mods/<mod>/ */
     enemy_info_load(EI_DIR "/enemy_info.ini"); enemy_info_set(g_enemy_info);   /* Mods: enemy info in battles */
     battle_log_load(BL_DIR "/battle_log.ini"); battle_log_set(g_battle_log);   /* Mods: battle log */
-    cheats_load("cheats.ini"); cheats_block(g_headless);        /* the Cheats menu (cheats.c; off in replays and sessions) */
+    cheats_load("cheats.ini"); cheats_block(g_headless || rom_is_hack());        /* the Cheats menu (cheats.c; off in replays and sessions) */
     if (g_opt.dlc) backup_unlock_dlc();                        /* before the game reads the save */
     if (getenv("DQIX_MODE")) g_classic = strcmp(getenv("DQIX_MODE"), "enhanced") != 0;   /* tests */
     /* real pixels on high-DPI Windows setups (not stretched by the system), so
@@ -1296,6 +1324,11 @@ void frontend_init(int argc, char** argv) {
     /* No system on-screen keyboard (Steam's in Game Mode came up by itself): the game has its own for
      * controllers, and a keyboard types as before. SDL_ENABLE_SCREEN_KEYBOARD=1 in the environment wins. */
     SDL_SetHint("SDL_ENABLE_SCREEN_KEYBOARD", "0");
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");       /* Back opens the menu */
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+#endif
     if (SDL_Init((g_headless ? 0 : SDL_INIT_VIDEO) | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         exit(1);
@@ -2256,8 +2289,14 @@ static void hud_update(int a_on_top) {
     for (int y = 0; y < 192; y++) {                               /* windows on the right may cross the lines) */
         int n = 0, nl = 0;
         for (int x = 10; x < 246; x++) if ((px[y * 256 + x] & 0xFFFFFF) == c_sep) { n++; nl += x < 100; }
-        sep[y] = nl > 80; nsep += sep[y];
-        if (sep[y] && n <= 200) crossed = 1;
+        sep[y] = nl > 80;
+        if (!sep[y] && n >= 40 && rom_is_hack()) {                /* Water's Edition: six panels, each with a line in its hero's colour beside the grey */
+            uint32_t col = c_sep; int rest = 0;
+            for (int x = 10; x < 246; x++) { uint32_t c = px[y * 256 + x] & 0xFFFFFF; if (c == c_sep) continue; if (col == c_sep) col = c; rest += c == col; }
+            sep[y] = col != c_frame && n + rest >= 230;
+        }
+        nsep += sep[y];
+        if (sep[y] && n <= 200 && nl > 80) crossed = 1;
     }
     if (nsep < 1) {                                               /* no panels: one window alone (experience, level up)? */
         if (!g_last_battle || g_frame - g_last_battle > 60 * 30) return;   /* only just after a battle (not the field's own windows) */
@@ -2303,7 +2342,7 @@ static void hud_update(int a_on_top) {
         }
         if (!framed) continue;                                    /* the wood around the panels (above them in the attacks, below a party of 3) */
         if (solo_whole) { crossed = 1; tall = 1; g_hud_band[n][0] = y0; g_hud_band[n][1] = y; n++; break; }   /* (one piece, as with a submenu) */
-        if (n == 8 || h < 30 || h > 80 || (h >= 50 && tall++)) return;
+        if (n == 8 || h < (rom_is_hack() ? 22 : 30) || h > 80 || (h >= 50 && tall++)) return;
         g_hud_band[n][0] = y0; g_hud_band[n][1] = y; n++;
     }
     if (n >= 1) { g_hud_n = n; g_last_battle = g_frame; g_hud_whole = crossed; }   /* (alone in the party: one) */
@@ -2999,6 +3038,9 @@ static void restart_with(const char* session) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dragon Quest IX", "The game couldn't start again by itself. Close it and start it again.", g_win);
 #else
     if (pos[0]) setenv("DQIX_WINPOS", pos, 1); else unsetenv("DQIX_WINPOS");
+#ifdef DQIX_MOBILE
+    mobile_restart();
+#endif
     if (session) setenv("DQIX_SESSION", session, 1); else unsetenv("DQIX_SESSION");
     if (g_player_name[0]) setenv("DQIX_PLAYER_NAME", g_player_name, 1);
     extern char** g_argv;
@@ -4682,6 +4724,20 @@ static void transmog_readme(void) {
 
 static void do_action(int id) {
     int relayout = 0;
+#ifdef DQIX_MOBILE
+    switch (id) {                                                 /* not on a phone (yet) */
+    case MI_SES_HOST: case MI_SES_JOIN: case MI_SES_BROWSE: case MI_UPDATE: case MI_RESEARCH: case MI_COUNT_ME: case MI_DISCORD:
+    case MI_TWO: case MI_POPOUT: case MI_P_BASIC_DUAL: case MI_P_CL_TWO: case MI_FULL2: case MI_SEND_REPORT:
+        notice("That isn't in the Android version"); return;
+    case MI_SAVE_IMPORT: case MI_SAVE_EXPORT: notice("Saves are imported and exported on the app's first screen"); return;
+    case MI_FULL: return;
+    }
+    if (rom_is_hack()) switch (id) {
+    case MI_TRANSMOG: case MI_TMOUTFITS: case MI_ENEMYINFO: case MI_BATTLELOG: case MI_AR_ALL: case MI_AR_BATTLE: case MI_AR_OVERLAY:
+    case MI_RC_WHO: case MI_RC_NAME:
+        notice("Not with this ROM hack: it knows the original game only"); return;
+    }
+#endif
     {   const char* cmsg;                                        /* the Cheats menu (cheats.c) */
         if (cheats_action(id, &cmsg)) {
             if (id == MI_CH_ALLOFF) enemy_info_set_reveal_all(0);  /* (the enemy info's cheat too) */
@@ -5367,8 +5423,19 @@ static int chat_event(const SDL_Event* e) {
     return 0;
 }
 
+#ifdef DQIX_MOBILE
+/* the app goes to the background, where Android may end it at any moment: everything is written first */
+static int app_event(void* u, SDL_Event* e) {
+    (void)u;
+    if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_TERMINATING) { backup_flush(); settings_save(); }
+    return 0;
+}
+#endif
 static void handle_events(void) {
     SDL_Event e;
+#ifdef DQIX_MOBILE
+    static int watching; if (!watching) { watching = 1; SDL_AddEventWatch(app_event, NULL); }
+#endif
     {   static int said; if (!said && g_frame > 90 && g_win) { said = 1;   /* playing another slot than the first: say which */
             if (slots_active() > 1) { SlotInfo si; slot_info(slots_active(), &si); const char* nm = slot_name(slots_active());
                 notice("Save slot %d%s%s", slots_active(), nm[0] || si.hero[0] ? ": " : "", nm[0] ? nm : si.hero); } } }
@@ -5387,6 +5454,7 @@ static void handle_events(void) {
         if (ingame_menu_is_open() && g_win && g_cap_action < 0) {   /* the in-game menu takes the keys and the mouse */
             int act = 0, used = 0;
             if (e.type == SDL_KEYDOWN && e.key.windowID == SDL_GetWindowID(g_win)) {
+                if (e.key.keysym.scancode == SDL_SCANCODE_AC_BACK) e.key.keysym.scancode = SDL_SCANCODE_ESCAPE;   /* Android's Back */
                 int a = e.key.repeat ? -1 : controls_key_action(e.key.keysym.scancode, e.key.keysym.mod);
                 if (a == CA_MENU) ingame_menu_close();
                 else used = ingame_menu_key(e.key.keysym.scancode, &act);
@@ -5416,9 +5484,9 @@ static void handle_events(void) {
             SDL_Scancode k = e.key.keysym.scancode;
             if (g_cap_action >= 0) { capture_key(k, e.key.keysym.mod); break; }   /* Game > Controls: the new key */
             int in2 = g_win2 && e.key.windowID == SDL_GetWindowID(g_win2);   /* typed in the second window */
-            if (k == SDL_SCANCODE_ESCAPE) {                          /* fullscreen: back to a window; in a window: the in-game menu (` too) */
+            if (k == SDL_SCANCODE_ESCAPE || k == SDL_SCANCODE_AC_BACK) {                          /* fullscreen: back to a window; in a window: the in-game menu (` too) */
                 if (in2 && g_win2_full) second_window_fullscreen();
-                else if (g_fullscreen) do_action(MI_FULL);
+                else if (g_fullscreen && !MOBILE) do_action(MI_FULL);
                 else if (g_gl) ingame_menu_open();
                 else quit_ask();
                 break;
@@ -5516,7 +5584,10 @@ static void mod_ui_frame(void) {
     mod_ui_tick(&ui);
 }
 
-void frontend_frame(void) {
+#ifdef DQIX_MOBILE
+static
+#endif
+void frontend_frame_here(void) {
     if (g_count_done) { g_count_done = 0; settings_save(); }      /* (the player count: the day and number the relay gave) */
     if (g_hidden) { sound_discard(); return; }
     uint64_t t_start = SDL_GetPerformanceCounter();
@@ -5548,7 +5619,7 @@ void frontend_frame(void) {
             }
         }
         transmog_block(session_running());                     /* transmog: the same (it changes what the game loads) */
-        cheats_block(session_running());                       /* cheats: the same (they change the game's memory) */
+        cheats_block(session_running() || rom_is_hack());                       /* cheats: the same (they change the game's memory) */
         char nm[64]; if (music_now(nm, sizeof nm) && g_mus_names && g_win) notice("Music: %s", nm);   /* Mods > Show each song's name */
         music_export_poll();
         const char* cm = cheats_frame();                       /* the cheats that work every frame; the enemies' HP, if chosen */

@@ -1,0 +1,37 @@
+# DQIX Enhanced on Android (test version)
+
+The PC version compiles your ROM into a program on your PC. A phone can't do that, so this version runs the game's code
+straight from the ROM with the project's interpreter (`runtime/interp.c`, `runtime/direct.h`). The app has nothing of
+the game in it: you add your own ROM on the device.
+
+**Needs** a 64-bit ARM device with Android 8 or newer and OpenGL ES 3.1. A controller (built in, like the Retroid's, or
+connected) is assumed; the touch screen is the DS's.
+
+1. Install the APK (the *Android* workflow's result on GitHub, or build it as below).
+2. **Add a ROM**: your own USA or European Dragon Quest IX (`.nds`, or a `.zip` with it inside).
+3. **Play**. Start + Select, or Back, opens the menu; **View > Single screen** shows one screen.
+
+**Water's Edition** ([Water130](https://github.com/Water130/Dragon-Quest-IX-Waters-Edition)): add the unpatched European
+ROM, download the mod's `.xdelta`, then **Apply a patch**. It becomes a second game in the list with a save of its own. The
+runtime sees that it needs 8 MB of memory and gives it that. Enemy info, transmog, cheats and the character editor stay
+off with it: they know the original game's tables only.
+
+**Not there**: playing with friends far away, updates from inside the game, live code cheats, and controls on the screen
+for devices without buttons.
+
+**Problems**: *Export the log* on the first screen.
+
+## Building
+
+```
+git clone --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL android/SDL
+gradle -p android assembleRelease        # JDK 17, Android SDK 34, NDK 26.3.11579264, Gradle 8.7
+```
+
+`app/test.keystore` signs every test build, so a new one installs over the old one and keeps the saves. It is public:
+it proves nothing about who made an APK.
+
+After changing `wrap.txt`, `hle.txt`, `tags.txt`, `patches.txt` or `config/`: `python3 tools/android/gen_direct.py`.
+Tests, all without a ROM: `tests/semantics/run.py`, `tests/direct/run.py`, `tests/android/run.py`.
+
+Licence: GPL-3.0-or-later, like the rest. SDL 2 is under the zlib licence.

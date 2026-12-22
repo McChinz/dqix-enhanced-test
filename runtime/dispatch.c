@@ -6,6 +6,7 @@
 #include <string.h>
 #include "nds.h"
 #include "dispatch.h"
+#include "direct.h"
 
 extern const RecompFunc g_recomp7_funcs[];
 extern const unsigned g_recomp7_func_count;
@@ -37,6 +38,51 @@ typedef struct { uint32_t base, size, code_start, code_end; uint8_t* img; uint32
 static Ovl g_ovl[64];
 static int g_ovl_count;
 
+#ifdef DQIX_DIRECT
+/* The direct build has no extracted files: the overlays come from the ROM's own table. */
+static uint32_t rom_u32(uint32_t o) { uint32_t v; if ((size_t)o + 4 > g_rom_size) rt_fatal("this ROM file is cut short\n"); memcpy(&v, g_rom + o, 4); return v; }
+void overlay_code_range(int id, uint32_t start, uint32_t end) {
+    if (id < 0 || id >= g_ovl_count) return;
+    Ovl* o = &g_ovl[id];
+    if (start < o->base || end > o->base + o->size || start >= end) return;   /* (a hack's overlay of another size: all of it) */
+    o->code_start = start; o->code_end = end;
+}
+/* The overlay is in memory as far as the function at addr goes (its first 32 bytes, as in the ROM). */
+int overlay_has(int id, uint32_t addr) {
+    if (id < 0 || id >= g_ovl_count) return 0;
+    const Ovl* o = &g_ovl[id];
+    if (!o->img || addr < o->base || addr + 32 > o->base + o->size) return 0;
+    return memcmp(&g_main_ram[addr & (MAIN_RAM_SIZE - 1)], o->img + (addr - o->base), 32) == 0;
+}
+void overlays_init(const char* extract) {
+    (void)extract;
+    uint32_t table = rom_u32(0x50), bytes = rom_u32(0x54), fat = rom_u32(0x48), lo = 0xFFFFFFFF, hi = 0;
+    for (uint32_t i = 0; i < bytes / 32; i++) {
+        uint32_t id = rom_u32(table + i * 32), base = rom_u32(table + i * 32 + 4), size = rom_u32(table + i * 32 + 8);
+        uint32_t fid = rom_u32(table + i * 32 + 24), flags = rom_u32(table + i * 32 + 28);
+        if (id >= 64) continue;
+        uint32_t a = rom_u32(fat + fid * 8), b = rom_u32(fat + fid * 8 + 4);
+        if (b < a || b > g_rom_size || size > MAIN_RAM_MAX) rt_fatal("overlay %u: this ROM file is damaged\n", id);
+        Ovl* o = &g_ovl[id];
+        o->base = base; o->size = size; o->gen = ~0u;
+        o->img = calloc(1, size + 1);
+        uint32_t n = b - a;
+        if (flags >> 24 & 1) {
+            if ((flags & 0xFFFFFF) < n) n = flags & 0xFFFFFF;
+            uint32_t un = rom_blz_size(g_rom + a, n);
+            uint8_t* t = un ? malloc(un) : NULL;
+            if (!t || !rom_blz_unpack(g_rom + a, n, t, un)) rt_fatal("overlay %u: can't be unpacked\n", id);
+            memcpy(o->img, t, un < size ? un : size); free(t);
+        } else memcpy(o->img, g_rom + a, n < size ? n : size);
+        if ((int)id + 1 > g_ovl_count) g_ovl_count = (int)id + 1;
+        if (base < lo) lo = base;
+        if (base + size > hi) hi = base + size;
+    }
+    g_overlay_area_start = lo; g_overlay_area_end = hi;
+    direct_init();
+    LOG_INFO("%d overlays, area %08x-%08x\n", g_ovl_count, lo, hi);
+}
+#else
 void overlays_init(const char* extract) {
     char path[1024];
     snprintf(path, sizeof path, "%s/arm9_overlays/overlays.yaml", extract);
@@ -78,6 +124,7 @@ void overlays_init(const char* extract) {
     g_overlay_area_end = hi;
     LOG_INFO("%d overlays, area %08x-%08x\n", g_ovl_count, lo, hi);
 }
+#endif
 
 /* An overlay's file as extracted from the ROM (its data too, before anything ran), or NULL:
  * for reading the game's tables (enemy_info.c: overlay 23's drop chances). */
@@ -296,6 +343,9 @@ void interp_call(Core* k, uint32_t target);
 
 /* The recompiled function at `addr` that may run now, or NULL. */
 const RecompFunc* dispatch_find(Core* k, uint32_t addr) {
+#ifdef DQIX_DIRECT
+    return direct_maybe(k->id, addr) ? direct_find(k, addr) : NULL;
+#endif
     Table* t = k->id == 0 ? &g_t9 : &g_t7;
     uint32_t key = addr & ~1u;
     for (int32_t i = t->head[hkey(key)]; i >= 0; i = t->next[i]) {
@@ -311,6 +361,9 @@ const RecompFunc* dispatch_find(Core* k, uint32_t addr) {
 static void dispatch_any(Core* k, Cpu* c, uint32_t target, uint32_t from) {
     const RecompFunc* f = dispatch_find(k, target);
     if (f) { f->fn(c); return; }
+#ifdef DQIX_DIRECT
+    (void)from; interp_call(k, target); return;
+#endif
     /* not recompiled: code built or decrypted at run time */
     static uint32_t seen[2][64]; static int nseen[2];
     int known = 0;

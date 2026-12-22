@@ -56,3 +56,12 @@ tools/relay/research-key.txt
 /research/
 # your own folder of work that stays on this PC (never uploaded)
 /private/
+
+# Android build
+/android/SDL/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+/android/local.properties
+/dqix-direct

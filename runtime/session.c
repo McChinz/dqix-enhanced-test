@@ -583,7 +583,7 @@ static LibHandle lib_open(const char* p) { return LoadLibraryA(p); }
 static void* lib_sym(LibHandle h, const char* n) { return (void*)GetProcAddress(h, n); }
 #else
 #include <dlfcn.h>
-#include <ucontext.h>    /* macOS: build.mk defines _XOPEN_SOURCE for it */
+#include "ctx.h"    /* ucontext; macOS: build.mk defines _XOPEN_SOURCE for it */
 typedef void* LibHandle;
 #define LIB_EXT ".so"
 static LibHandle lib_open(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "gpu3d.h"
 
+void gl_render_set_es(int on);               /* before gl_render_init: the context is OpenGL ES 3.1+ (phones) */
 int gl_render_init(int scale);                        /* 0 on failure (use the software path) */
 void gl_render_set_scale(int scale);
 #define GL_MAX_SCALE 12                               /* the highest 3D resolution offered */

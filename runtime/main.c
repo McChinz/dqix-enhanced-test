@@ -25,6 +25,12 @@ static void load_rom(const char* path) {
     fclose(f);
 }
 
+static void set_ram_size(void) {
+    const char* e = getenv("DQIX_RAM");          /* tests: 4 or 8 */
+    g_main_ram_size = (e ? atoi(e) == 8 : rom_wants_8mb()) ? 8u << 20 : 4u << 20;
+    if (g_main_ram_size > 4u << 20) fprintf(stderr, "memory: 8 MB (this ROM has code of its own above 4 MB)\n");
+}
+
 static uint32_t rom32(uint32_t off) { uint32_t v; memcpy(&v, g_rom + off, 4); return v; }
 static void ram32(uint32_t a, uint32_t v) { memcpy(&g_main_ram[a & (MAIN_RAM_SIZE - 1)], &v, 4); }
 static void ram16(uint32_t a, uint16_t v) { memcpy(&g_main_ram[a & (MAIN_RAM_SIZE - 1)], &v, 2); }
@@ -82,6 +88,7 @@ int dqix_main(int argc, char** argv) {
         return 2;
     }
     load_rom(argv[1]);
+    set_ram_size();
     if (argc > 3) g_frame_limit = strtoull(argv[3], NULL, 0);
     if (argc > 4) g_log_level = atoi(argv[4]);
     { void research_init(void); research_init(); }   /* DQIX_COVER: the functions that ran, at exit */

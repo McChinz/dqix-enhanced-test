@@ -1,0 +1,65 @@
+# The Android app (android/README.md): tests, then an APK with nothing of the game in it.
+name: Android
+
+on:
+  push:
+    branches: [android-port]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests without a ROM (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential clang lld llvm python3-yaml
+      - name: The interpreter against native code
+        run: python3 tests/semantics/run.py 2000
+      - name: A whole (tiny) DS program, 4 MB and 8 MB
+        run: |
+          make -f build.mk DIRECT=1 TLS=0 OUT=dqix-direct -j4 2>&1 | grep -E 'error|\*\*\*' ; test -x dqix-direct
+          python3 tests/direct/run.py ./dqix-direct
+      - name: Speed (the DS's main processor always busy; 16.7 ms a frame is full speed)
+        run: |
+          python3 tests/direct/run.py ./dqix-direct /tmp/t.nds
+          DQIX_NO3D=1 DQIX_FRAMETIME=5 ./dqix-direct /tmp/t.nds - 1200 1 /tmp/t.sav 2>&1 | grep 'frame times'
+      - name: The app's patcher
+        run: python3 tests/android/run.py
+
+  apk:
+    name: APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: SDL 2
+        run: git clone --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL android/SDL
+      - name: NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+      - name: Build
+        run: gradle -p android --no-daemon assembleRelease
+      - name: Nothing of the game inside
+        run: |
+          mkdir -p out && cp android/app/build/outputs/apk/release/app-release.apk out/dqix-enhanced-android.apk
+          unzip -l out/dqix-enhanced-android.apk
+          ! unzip -l out/dqix-enhanced-android.apk | grep -iE '\.(nds|sav|xdelta)$'
+      - uses: actions/upload-artifact@v4
+        with: { name: dqix-enhanced-android, path: out/dqix-enhanced-android.apk, if-no-files-found: error }

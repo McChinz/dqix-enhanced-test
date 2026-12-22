@@ -9,10 +9,68 @@
 #include "nds.h"
 #include "dispatch.h"
 
+#ifdef DQIX_DIRECT
+/* The direct build (direct.h) runs the whole game here: this file is compiled twice, once per CPU (interp7.c), with
+ * memory reached directly where that is safe, and each instruction's cycles counted like the recompiler does
+ * (recomp/build.py: insn_cycles), so the game takes as long as on the DS. */
+#include "direct.h"
+#include "text_hd.h"
+#ifndef INTERP7
+#define ID 0
+#define CYCLES g_cyc
+#define SYNC_AT 512u
+static inline uint8_t* fast_mem(uint32_t a) {
+    if ((a >> 24) == 2) return g_dtcm_enabled && (a & ~(DTCM_SIZE - 1)) == g_dtcm_base ? &g_dtcm[a & (DTCM_SIZE - 1)] : &g_main_ram[a & (g_main_ram_size - 1)];
+    if (a - 0x01000000u < 0x01000000u && g_itcm_enabled) return &g_itcm[a & (ITCM_SIZE - 1)];
+    return NULL;
+}
+/* (writes to main memory: the overlays and the letters' tags are told, as in mem.c) */
+static inline uint8_t* fast_wmem(uint32_t a) {
+    if ((a >> 24) != 2) return NULL;
+    if (g_dtcm_enabled && (a & ~(DTCM_SIZE - 1)) == g_dtcm_base) return &g_dtcm[a & (DTCM_SIZE - 1)];
+    if (g_tx_any || (a >= g_overlay_area_start && a < g_overlay_area_end)) return NULL;
+    return &g_main_ram[a & (g_main_ram_size - 1)];
+}
+#else
+#define ID 1
+#define CYCLES g_cyc7
+#define SYNC_AT 2048u
+static inline uint8_t* fast_mem(uint32_t a) {
+    if ((a >> 24) == 2) return &g_main_ram[a & (g_main_ram_size - 1)];
+    if (a - 0x03800000u < 0x00800000u) return &g_wram7[a & (WRAM7_SIZE - 1)];
+    return NULL;
+}
+static inline uint8_t* fast_wmem(uint32_t a) { return fast_mem(a); }
+#endif
+extern uint32_t CYCLES;
+static inline uint32_t RD8(uint32_t a)  { uint8_t* p = fast_mem(a); return p ? *p : ID ? mem7_read8(a) : mem_read8(a); }
+static inline uint32_t RD16(uint32_t a) { a &= ~1u; uint8_t* p = fast_mem(a); if (p) { uint16_t v; memcpy(&v, p, 2); return v; } return ID ? mem7_read16(a) : mem_read16(a); }
+static inline uint32_t RD32(uint32_t a) { a &= ~3u; uint8_t* p = fast_mem(a); if (p) { uint32_t v; memcpy(&v, p, 4); return v; } return ID ? mem7_read32(a) : mem_read32(a); }
+static inline void WR8(uint32_t a, uint8_t v)   { uint8_t* p = fast_wmem(a); if (p) *p = v; else if (ID) mem7_write8(a, v); else mem_write8(a, v); }
+static inline void WR16(uint32_t a, uint16_t v) { a &= ~1u; uint8_t* p = fast_wmem(a); if (p) memcpy(p, &v, 2); else if (ID) mem7_write16(a, v); else mem_write16(a, v); }
+static inline void WR32(uint32_t a, uint32_t v) { a &= ~3u; uint8_t* p = fast_wmem(a); if (p) memcpy(p, &v, 4); else if (ID) mem7_write32(a, v); else mem_write32(a, v); }
+#define FETCH16 RD16
+#define FETCH32 RD32
+#define CYC(n) (CYCLES += (n))
+/* time passes and interrupts are taken at calls and loops, as in recompiled code */
+#define SYNC(s) do { if (__builtin_expect(CYCLES >= SYNC_AT, 0)) recomp_budget_expired((s)->c); } while (0)
+#else
+#define RD8  s->b->r8
+#define RD16 s->b->r16
+#define RD32 s->b->r32
+#define WR8  s->b->w8
+#define WR16 s->b->w16
+#define WR32 s->b->w32
+#define FETCH16 RD16
+#define FETCH32 RD32
+#define CYC(n) ((void)0)
+#define SYNC(s) ((void)0)
+#endif
+
 /* from dispatch.c */
 const RecompFunc* dispatch_find(Core* k, uint32_t addr);
 
-typedef struct { Core* k; Cpu* c; const Bus* b; uint32_t pc; int thumb; uint32_t cur; } St;
+typedef struct { Core* k; Cpu* c; const Bus* b; uint32_t pc; int thumb; uint32_t cur; uint32_t exit_sp; } St;
 
 static uint32_t sx(uint32_t v, int bits) { uint32_t m = 1u << (bits - 1); return (v ^ m) - m; }
 static uint32_t R(St* s, int r, int extra) { return r == 15 ? s->cur + (s->thumb ? 4 : 8) + extra : s->c->r[r]; }  /* cur = this instruction */
@@ -34,6 +92,10 @@ static int jump(St* s, uint32_t target, uint32_t exit_lr);
 static void do_call(St* s, uint32_t target, uint32_t ret) {
     /* bl/blx: lr = return address; native callee runs to completion */
     s->c->r[14] = ret;
+#ifdef DQIX_DIRECT
+    SYNC(s);
+    if (!direct_maybe(ID, target)) { s->pc = target & ~1u; s->thumb = target & 1; return; }
+#endif
     const RecompFunc* f = dispatch_find(s->k, target & ~1u);
     if (f) {
         f->fn(s->c);
@@ -45,8 +107,17 @@ static void do_call(St* s, uint32_t target, uint32_t ret) {
 
 static int jump(St* s, uint32_t target, uint32_t exit_lr) {
     for (;;) {
+#ifdef DQIX_DIRECT
+        /* back at the return address, on the caller's stack: a function that calls its caller again passes that
+         * address deeper down the stack, and isn't done */
+        if ((target & ~1u) == exit_lr && s->c->r[13] >= s->exit_sp) return 1;
+        if ((target & ~1u) <= s->cur) SYNC(s);
+        const RecompFunc* f = direct_maybe(ID, target) ? direct_find(s->k, target) : NULL;
+        if (f && f->size == DIRECT_POPS_LR) { target = RD32(s->c->r[13]); f->fn(s->c); continue; }
+#else
         if ((target & ~1u) == exit_lr) return 1;
         const RecompFunc* f = dispatch_find(s->k, target & ~1u);
+#endif
         if (!f) { s->pc = target & ~1u; s->thumb = target & 1; return 0; }
         /* tail call into recompiled code: it returns to the current lr */
         uint32_t tl = s->c->r[14];
@@ -86,48 +157,50 @@ static uint32_t operand2(St* s, uint32_t w, uint32_t* carry, int* regshift) {
 }
 
 static uint32_t load(St* s, uint32_t a, int kind) {
-    const Bus* b = s->b;
     switch (kind) {
-    case 0: return ror32(b->r32(a & ~3u), (a & 3) * 8);       /* word */
-    case 1: return b->r8(a);
-    case 2: return b->r16(a);
-    case 3: return sx(b->r8(a), 8);
-    default: return sx(b->r16(a), 16);
+    case 0: return ror32(RD32(a & ~3u), (a & 3) * 8);       /* word */
+    case 1: return RD8(a);
+    case 2: return RD16(a);
+    case 3: return sx(RD8(a), 8);
+    default: return sx(RD16(a), 16);
     }
 }
 
 /* Write to pc from a data-processing / load instruction. */
 static int write_pc(St* s, uint32_t v, uint32_t exit_lr, int interwork) {
+    CYC(2);
     if (!interwork) v = (v & ~1u) | (s->thumb ? 1 : 0);
     return jump(s, v, exit_lr);
 }
 
 /* ---------------------------------------------------------------- ARM */
 static int step_arm(St* s, uint32_t exit_lr) {
-    Cpu* c = s->c; const Bus* b = s->b;
-    uint32_t a = s->pc, w = b->r32(a);
+    Cpu* c = s->c;
+    uint32_t a = s->pc, w = FETCH32(a);
     uint32_t cond = w >> 28;
     s->cur = a;
     s->pc = a + 4;
+    CYC(1);
     if (cond == 0xF) {
         if (((w >> 25) & 7) == 5) {                                   /* blx imm */
             uint32_t t = a + 8 + (sx(w & 0xFFFFFF, 24) << 2) + (((w >> 24) & 1) << 1);
-            do_call(s, t | 1, a + 4);
+            CYC(2); do_call(s, t | 1, a + 4);
             return 0;
         }
         return 0;                                                     /* pld etc. */
     }
-    if (!cond_ok(c, cond)) return 0;
+    if (cond != 14 && !cond_ok(c, cond)) { CYC(((w >> 25) & 7) == 5 ? 2 : 0); return 0; }
     uint32_t op = (w >> 25) & 7;
     uint32_t rn = (w >> 16) & 15, rd = (w >> 12) & 15, rs = (w >> 8) & 15, rm = w & 15;
 
     if (op == 0 && (w & 0x90) == 0x90 && ((w >> 5) & 3) == 0) {       /* multiply / swap */
         if ((w >> 24) & 1) {                                          /* swp */
             uint32_t addr = c->r[rn];
-            if ((w >> 22) & 1) { uint32_t t = b->r8(addr); b->w8(addr, (uint8_t)c->r[rm]); c->r[rd] = t; }
-            else { uint32_t t = load(s, addr, 0); b->w32(addr & ~3u, c->r[rm]); c->r[rd] = t; }
+            if ((w >> 22) & 1) { uint32_t t = RD8(addr); WR8(addr, (uint8_t)c->r[rm]); c->r[rd] = t; }
+            else { uint32_t t = load(s, addr, 0); WR32(addr & ~3u, c->r[rm]); c->r[rd] = t; }
             return 0;
         }
+        CYC(2);
         uint32_t mop = (w >> 21) & 7, S = (w >> 20) & 1;
         uint32_t m = c->r[rm], sv = c->r[rs];
         if (mop <= 1) {                                               /* mul / mla: Rd = bits 16-19, Rn = bits 12-15 */
@@ -153,18 +226,19 @@ static int step_arm(St* s, uint32_t exit_lr) {
         int wb = (!P || W) && rn != 15;
         if (sh == 1 || L) {
             if (L) {
+                CYC(1);
                 uint32_t v = load(s, ea, sh == 1 ? 2 : sh == 2 ? 3 : 4);
                 if (wb) c->r[rn] = nb;
                 if (rd == 15) return write_pc(s, v, exit_lr, 1);
                 c->r[rd] = v;
             } else {
-                b->w16(ea, (uint16_t)R(s, rd, 4));
+                WR16(ea, (uint16_t)R(s, rd, 4));
                 if (wb) c->r[rn] = nb;
             }
             return 0;
         }
-        if (sh == 2) { uint32_t v0 = b->r32(ea), v1 = b->r32(ea + 4); if (wb) c->r[rn] = nb; c->r[rd] = v0; c->r[rd + 1] = v1; }
-        else { b->w32(ea, c->r[rd]); b->w32(ea + 4, c->r[rd + 1]); if (wb) c->r[rn] = nb; }
+        if (sh == 2) { CYC(1); uint32_t v0 = RD32(ea), v1 = RD32(ea + 4); if (wb) c->r[rn] = nb; c->r[rd] = v0; c->r[rd + 1] = v1; }
+        else { WR32(ea, c->r[rd]); WR32(ea + 4, c->r[rd + 1]); if (wb) c->r[rn] = nb; }
         return 0;
     }
     if ((op == 0 || op == 1) && ((w >> 23) & 3) == 2 && !((w >> 20) & 1)) {   /* misc */
@@ -179,9 +253,9 @@ static int step_arm(St* s, uint32_t exit_lr) {
             if (mask & 0x07FFFFFF) cpu_write_cpsr_ctl(c, v, mask & 0x07FFFFFF);
             return 0;
         }
-        if (lo4 == 1 && mop == 1) return jump(s, R(s, rm, 0), exit_lr);                 /* bx */
+        if (lo4 == 1 && mop == 1) { CYC(2); return jump(s, R(s, rm, 0), exit_lr); }                 /* bx */
         if (lo4 == 1 && mop == 3) { c->r[rd] = clz32(c->r[rm]); return 0; }             /* clz */
-        if (lo4 == 3 && mop == 1) { do_call(s, R(s, rm, 0), a + 4); return 0; }         /* blx reg */
+        if (lo4 == 3 && mop == 1) { CYC(2); do_call(s, R(s, rm, 0), a + 4); return 0; }         /* blx reg */
         if (lo4 == 5) {
             uint32_t m = c->r[rm], n = c->r[rn];
             c->r[rd] = mop == 0 ? sat_add(c, m, n) : mop == 1 ? sat_sub(c, m, n)
@@ -190,6 +264,7 @@ static int step_arm(St* s, uint32_t exit_lr) {
         }
         if (lo4 == 7) { cpu_breakpoint(c, a, 0); return 0; }
         if ((lo4 & 9) == 8) {                                         /* DSP multiplies */
+            CYC(2);
             int x = (w >> 5) & 1, y = (w >> 6) & 1;
             int32_t mh = half(c->r[rm], x), sh = half(c->r[rs], y);
             switch (mop) {
@@ -247,13 +322,14 @@ static int step_arm(St* s, uint32_t exit_lr) {
         uint32_t nb = U ? base + off : base - off;
         int wb = (!P || W) && rn != 15;
         if (L) {
+            CYC(1);
             uint32_t v = load(s, ea, B ? 1 : 0);
             if (wb) c->r[rn] = nb;
             if (rd == 15) return write_pc(s, v, exit_lr, 1);
             c->r[rd] = v;
         } else {
             uint32_t v = R(s, rd, 4);
-            if (B) b->w8(ea, (uint8_t)v); else b->w32(ea & ~3u, v);
+            if (B) WR8(ea, (uint8_t)v); else WR32(ea & ~3u, v);
             if (wb) c->r[rn] = nb;
         }
         return 0;
@@ -261,12 +337,13 @@ static int step_arm(St* s, uint32_t exit_lr) {
     if (op == 4) {                                                    /* ldm / stm */
         uint32_t P = (w >> 24) & 1, U = (w >> 23) & 1, S = (w >> 22) & 1, W = (w >> 21) & 1, L = (w >> 20) & 1;
         uint32_t list = w & 0xFFFF, n = (uint32_t)__builtin_popcount(list);
+        CYC(n);
         uint32_t base = c->r[rn];
         uint32_t addr = U ? base + (P ? 4 : 0) : base - 4 * n + (P ? 0 : 4);
         uint32_t nb = U ? base + 4 * n : base - 4 * n;
         if (L) {
             uint32_t vals[16]; uint32_t k = 0;
-            for (int r = 0; r < 16; r++) if (list >> r & 1) vals[r] = b->r32(addr + 4 * k++);
+            for (int r = 0; r < 16; r++) if (list >> r & 1) vals[r] = RD32(addr + 4 * k++);
             if (W && !(list >> rn & 1)) c->r[rn] = nb;
             for (int r = 0; r < 15; r++) if (list >> r & 1) c->r[r] = vals[r];
             if (list >> 15 & 1) {
@@ -278,7 +355,7 @@ static int step_arm(St* s, uint32_t exit_lr) {
             for (int r = 0; r < 16; r++) if (list >> r & 1) {
                 uint32_t v = r == 15 ? a + 12 : c->r[r];
                 if (r == (int)rn && k != 0 && W) v = nb;
-                b->w32(addr + 4 * k++, v);
+                WR32(addr + 4 * k++, v);
             }
             if (W) c->r[rn] = nb;
         }
@@ -286,6 +363,20 @@ static int step_arm(St* s, uint32_t exit_lr) {
     }
     if (op == 5) {                                                    /* b / bl */
         uint32_t t = a + 8 + (sx(w & 0xFFFFFF, 24) << 2);
+        CYC(2);
+#if defined(DQIX_DIRECT) && !defined(INTERP7)
+        if (((w >> 24) & 1) && (a == 0x022a2878u || (a >> 12) == 0x02096u)) {   /* calls the recompiler's lists change (direct_tab.h) */
+            int gx = direct_call_special(a);
+            if (gx < 0 && t == usa_main(0x02012d88u)) return 0;
+            if (gx > 0) {
+                int was = gx_tag_begin(gx);
+                c->r[14] = a + 4;
+                dispatch_call(c, t, a);
+                gx_tag_end(was);
+                return 0;
+            }
+        }
+#endif
         if ((w >> 24) & 1) { do_call(s, t, a + 4); return 0; }
         return jump(s, t, exit_lr);
     }
@@ -301,10 +392,11 @@ static int step_arm(St* s, uint32_t exit_lr) {
 
 /* ---------------------------------------------------------------- Thumb */
 static int step_thumb(St* s, uint32_t exit_lr) {
-    Cpu* c = s->c; const Bus* b = s->b;
-    uint32_t a = s->pc, w = b->r16(a), pc = a + 4;
+    Cpu* c = s->c;
+    uint32_t a = s->pc, w = FETCH16(a), pc = a + 4;
     s->cur = a;
     s->pc = a + 2;
+    CYC(1);
     uint32_t top5 = w >> 11;
     if (top5 < 3) {
         uint32_t amt = (w >> 6) & 31, rsv = c->r[(w >> 3) & 7], rd = w & 7, cc;
@@ -345,7 +437,7 @@ static int step_thumb(St* s, uint32_t exit_lr) {
         case 10: (void)sub_s(c, d, sv); break;
         case 11: (void)add_s(c, d, sv); break;
         case 12: c->r[rd] = nz(c, d | sv); break;
-        case 13: c->r[rd] = nz(c, d * sv); break;
+        case 13: CYC(2); c->r[rd] = nz(c, d * sv); break;
         case 14: c->r[rd] = nz(c, d & ~sv); break;
         default: c->r[rd] = nz(c, ~sv); break;
         }
@@ -355,23 +447,25 @@ static int step_thumb(St* s, uint32_t exit_lr) {
         uint32_t op = (w >> 8) & 3, rsn = (w >> 3) & 15, rd = (w & 7) | ((w >> 4) & 8);
         uint32_t sv = rsn == 15 ? pc : c->r[rsn];
         if (op == 3) {
+            CYC(2);
             if ((w >> 7) & 1) { do_call(s, sv, (a + 2) | 1); return 0; }
             return jump(s, sv, exit_lr);
         }
         uint32_t d = rd == 15 ? pc : c->r[rd];
         if (op == 1) { (void)sub_s(c, d, sv); return 0; }
         uint32_t r = op == 0 ? d + sv : sv;
-        if (rd == 15) return jump(s, r | 1, exit_lr);
+        if (rd == 15) { CYC(2); return jump(s, r | 1, exit_lr); }
         c->r[rd] = r;
         return 0;
     }
-    if ((w >> 11) == 9) { c->r[(w >> 8) & 7] = b->r32((pc & ~3u) + (w & 0xFF) * 4); return 0; }
+    if ((w >> 11) == 9) { CYC(1); c->r[(w >> 8) & 7] = RD32((pc & ~3u) + (w & 0xFF) * 4); return 0; }
     if ((w >> 12) == 5) {
         uint32_t ea = c->r[(w >> 3) & 7] + c->r[(w >> 6) & 7], rd = w & 7;
+        if (((w >> 9) & 7) >= 3) CYC(1);
         switch ((w >> 9) & 7) {
-        case 0: b->w32(ea & ~3u, c->r[rd]); break;
-        case 1: b->w16(ea, (uint16_t)c->r[rd]); break;
-        case 2: b->w8(ea, (uint8_t)c->r[rd]); break;
+        case 0: WR32(ea & ~3u, c->r[rd]); break;
+        case 1: WR16(ea, (uint16_t)c->r[rd]); break;
+        case 2: WR8(ea, (uint8_t)c->r[rd]); break;
         case 3: c->r[rd] = load(s, ea, 3); break;
         case 4: c->r[rd] = load(s, ea, 0); break;
         case 5: c->r[rd] = load(s, ea, 2); break;
@@ -383,34 +477,35 @@ static int step_thumb(St* s, uint32_t exit_lr) {
     if ((w >> 13) == 3) {
         uint32_t B = (w >> 12) & 1, L = (w >> 11) & 1, off = (w >> 6) & 31, rd = w & 7;
         uint32_t ea = c->r[(w >> 3) & 7] + (B ? off : off * 4);
-        if (L) c->r[rd] = load(s, ea, B ? 1 : 0);
-        else if (B) b->w8(ea, (uint8_t)c->r[rd]); else b->w32(ea & ~3u, c->r[rd]);
+        if (L) { CYC(1); c->r[rd] = load(s, ea, B ? 1 : 0); }
+        else if (B) WR8(ea, (uint8_t)c->r[rd]); else WR32(ea & ~3u, c->r[rd]);
         return 0;
     }
     if ((w >> 12) == 8) {
         uint32_t ea = c->r[(w >> 3) & 7] + ((w >> 6) & 31) * 2, rd = w & 7;
-        if ((w >> 11) & 1) c->r[rd] = b->r16(ea); else b->w16(ea, (uint16_t)c->r[rd]);
+        if ((w >> 11) & 1) { CYC(1); c->r[rd] = RD16(ea); } else WR16(ea, (uint16_t)c->r[rd]);
         return 0;
     }
     if ((w >> 12) == 9) {
         uint32_t ea = c->r[13] + (w & 0xFF) * 4, rd = (w >> 8) & 7;
-        if ((w >> 11) & 1) c->r[rd] = load(s, ea, 0); else b->w32(ea & ~3u, c->r[rd]);
+        if ((w >> 11) & 1) { CYC(1); c->r[rd] = load(s, ea, 0); } else WR32(ea & ~3u, c->r[rd]);
         return 0;
     }
     if ((w >> 12) == 10) { c->r[(w >> 8) & 7] = ((w >> 11) & 1 ? c->r[13] : (pc & ~3u)) + (w & 0xFF) * 4; return 0; }
     if ((w >> 8) == 0xB0) { uint32_t imm = (w & 0x7F) * 4; c->r[13] += (w & 0x80) ? -imm : imm; return 0; }
     if ((w >> 12) == 0xB && ((w >> 9) & 3) == 2) {
         uint32_t list = w & 0xFF;
+        CYC((uint32_t)__builtin_popcount(list) + ((w >> 8) & 1));
         if ((w >> 11) & 1) {                                          /* pop */
             uint32_t sp = c->r[13];
-            for (int r = 0; r < 8; r++) if (list >> r & 1) { c->r[r] = b->r32(sp); sp += 4; }
-            if ((w >> 8) & 1) { uint32_t v = b->r32(sp); sp += 4; c->r[13] = sp; return jump(s, v, exit_lr); }
+            for (int r = 0; r < 8; r++) if (list >> r & 1) { c->r[r] = RD32(sp); sp += 4; }
+            if ((w >> 8) & 1) { uint32_t v = RD32(sp); sp += 4; c->r[13] = sp; CYC(2); return jump(s, v, exit_lr); }
             c->r[13] = sp;
         } else {                                                      /* push */
             uint32_t n = (uint32_t)__builtin_popcount(list) + ((w >> 8) & 1);
             uint32_t sp = c->r[13] - 4 * n, p = sp;
-            for (int r = 0; r < 8; r++) if (list >> r & 1) { b->w32(p, c->r[r]); p += 4; }
-            if ((w >> 8) & 1) b->w32(p, c->r[14]);
+            for (int r = 0; r < 8; r++) if (list >> r & 1) { WR32(p, c->r[r]); p += 4; }
+            if ((w >> 8) & 1) WR32(p, c->r[14]);
             c->r[13] = sp;
         }
         return 0;
@@ -418,11 +513,12 @@ static int step_thumb(St* s, uint32_t exit_lr) {
     if ((w >> 8) == 0xBE) { cpu_breakpoint(c, a, w & 0xFF); return 0; }
     if ((w >> 12) == 0xC) {
         uint32_t rb = (w >> 8) & 7, list = w & 0xFF, p = c->r[rb];
+        CYC((uint32_t)__builtin_popcount(list));
         if ((w >> 11) & 1) {
-            for (int r = 0; r < 8; r++) if (list >> r & 1) { c->r[r] = b->r32(p); p += 4; }
+            for (int r = 0; r < 8; r++) if (list >> r & 1) { c->r[r] = RD32(p); p += 4; }
             if (!(list >> rb & 1)) c->r[rb] = p;
         } else {
-            for (int r = 0; r < 8; r++) if (list >> r & 1) { b->w32(p, c->r[r]); p += 4; }
+            for (int r = 0; r < 8; r++) if (list >> r & 1) { WR32(p, c->r[r]); p += 4; }
             c->r[rb] = p;
         }
         return 0;
@@ -430,12 +526,14 @@ static int step_thumb(St* s, uint32_t exit_lr) {
     if ((w >> 12) == 0xD) {
         uint32_t cond = (w >> 8) & 15;
         if (cond == 15) { c->at = a | 1; (s->k->id ? bios7_swi : bios_swi)(c, w & 0xFF); return 0; }
+        CYC(2);
         if (cond_ok(c, cond)) return jump(s, (pc + (sx(w & 0xFF, 8) << 1)) | 1, exit_lr);
         return 0;
     }
-    if (top5 == 0x1C) return jump(s, (pc + (sx(w & 0x7FF, 11) << 1)) | 1, exit_lr);
+    if (top5 == 0x1C) { CYC(2); return jump(s, (pc + (sx(w & 0x7FF, 11) << 1)) | 1, exit_lr); }
     if (top5 == 0x1E) {
-        uint32_t nxt = b->r16(a + 2);
+        CYC(2);
+        uint32_t nxt = RD16(a + 2);
         uint32_t off = (sx(w & 0x7FF, 11) << 12) + ((nxt & 0x7FF) << 1);
         s->pc = a + 4;
         if ((nxt >> 11) == 0x1F) do_call(s, (pc + off) | 1, (a + 4) | 1);
@@ -445,10 +543,34 @@ static int step_thumb(St* s, uint32_t exit_lr) {
     rt_fatal("interp: unknown Thumb instruction %04x at %08x\n", w, a);
 }
 
+#ifdef DQIX_DIRECT
+#ifndef INTERP7
+#define RUN interp9_run
+void interp7_run(Core* k, uint32_t target, uint32_t exit_lr, uint32_t exit_sp);
+unsigned long long g_interp_steps;
+#else
+#define RUN interp7_run
+#endif
+void RUN(Core* k, uint32_t target, uint32_t exit_lr, uint32_t exit_sp) {
+    St s = { k, k->cpu, k->bus, target & ~1u, (int)(target & 1), 0, exit_sp };
+    SYNC(&s);
+    for (;;) if (s.thumb ? step_thumb(&s, exit_lr) : step_arm(&s, exit_lr)) return;
+}
+#ifndef INTERP7
+void interp_call(Core* k, uint32_t target) {
+    (k->id ? interp7_run : interp9_run)(k, target, k->cpu->r[14] & ~1u, k->cpu->r[13]);
+}
+/* Runs from `target` on and never ends: a CPU that goes on from where a snapshot was taken (threads.c) has no caller to return to. */
+void interp_resume(Core* k, uint32_t target) {
+    (k->id ? interp7_run : interp9_run)(k, target, 0xFFFFFFE0u, 0);
+    rt_fatal("%s interp: ran into the end of a resumed thread\n", k->name);
+}
+#endif
+#else
 unsigned long long g_interp_steps;
 
 void interp_call(Core* k, uint32_t target) {
-    St s = { k, k->cpu, k->bus, target & ~1u, (int)(target & 1), 0 };
+    St s = { k, k->cpu, k->bus, target & ~1u, (int)(target & 1), 0, 0 };
     uint32_t exit_lr = k->cpu->r[14] & ~1u;
     LOG_DEBUG("%s interp: enter %08x (returns to %08x)\n", k->name, target, exit_lr);
     for (;;) {
@@ -460,7 +582,7 @@ void interp_call(Core* k, uint32_t target) {
 
 /* Runs from `target` on and never ends: a CPU that goes on from where a snapshot was taken (threads.c) has no caller to return to. */
 void interp_resume(Core* k, uint32_t target) {
-    St s = { k, k->cpu, k->bus, target & ~1u, (int)(target & 1), 0 };
+    St s = { k, k->cpu, k->bus, target & ~1u, (int)(target & 1), 0, 0 };
     const uint32_t never = 0xFFFFFFE0u;
     LOG_INFO("%s interp: continues at %08x\n", k->name, target);
     for (;;) {
@@ -468,3 +590,4 @@ void interp_resume(Core* k, uint32_t target) {
         if (s.thumb ? step_thumb(&s, never) : step_arm(&s, never)) rt_fatal("%s interp: ran into the end of a resumed thread\n", k->name);
     }
 }
+#endif

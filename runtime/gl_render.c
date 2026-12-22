@@ -71,7 +71,6 @@
     X(GLuint, glCreateProgram, (void)) \
     X(void, glAttachShader, (GLuint, GLuint)) \
     X(void, glBindAttribLocation, (GLuint, GLuint, const GLchar*)) \
-    X(void, glBindFragDataLocation, (GLuint, GLuint, const GLchar*)) \
     X(void, glLinkProgram, (GLuint)) \
     X(void, glGetProgramiv, (GLuint, GLenum, GLint*)) \
     X(void, glGetProgramInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*)) \
@@ -103,8 +102,15 @@
 GL_FUNCS(X)
 #undef X
 
+/* (OpenGL ES 3.1 has glEnablei and the like as extensions, under these names) */
+static void* gl_proc(const char* name) {
+    void* p = SDL_GL_GetProcAddress(name);
+    static const char* const END[] = { "OES", "EXT" };
+    for (int i = 0; i < 2 && !p; i++) { char t[64]; snprintf(t, sizeof t, "%s%s", name, END[i]); p = SDL_GL_GetProcAddress(t); }
+    return p;
+}
 static int load_gl(void) {
-#define X(ret, name, args) p_##name = (ret (APIENTRY*) args)SDL_GL_GetProcAddress(#name); if (!p_##name) { fprintf(stderr, "GL: missing %s\n", #name); return 0; }
+#define X(ret, name, args) p_##name = (ret (APIENTRY*) args)gl_proc(#name); if (!p_##name) { fprintf(stderr, "GL: missing %s\n", #name); return 0; }
     GL_FUNCS(X)
 #undef X
     return 1;
@@ -116,15 +122,15 @@ static int load_gl(void) {
 static const char* VS_POLY =
     "#version 330 core\n"
     "in vec4 a_pos; in vec4 a_color; in vec2 a_tex; in vec4 a_attr; in vec4 a_edge;\n"
-    "out vec4 v_color; out vec2 v_tex; flat out vec4 v_attr; noperspective out vec3 v_bary; flat out int v_ext;\n"
+    "out vec4 v_color; out vec2 v_tex; flat out vec4 v_attr; SCREEN_LINEAR out vec3 v_bary; flat out int v_ext;\n"
     "uniform vec2 u_texsize;\n"
     "void main() { gl_Position = a_pos; v_color = a_color; v_tex = a_tex / u_texsize; v_attr = a_attr;\n"
-    "  v_bary = a_edge.xyz; v_ext = int(a_edge.w + 0.5); }\n";
+    "  v_bary = a_edge.xyz * SL_OUT; v_ext = int(a_edge.w + 0.5); }\n";
 
 /* DS pixel pipeline, in 5-bit color steps like the hardware. */
 static const char* FS_POLY =
     "#version 330 core\n"
-    "in vec4 v_color; in vec2 v_tex; flat in vec4 v_attr; noperspective in vec3 v_bary; flat in int v_ext;\n"
+    "in vec4 v_color; in vec2 v_tex; flat in vec4 v_attr; SCREEN_LINEAR in vec3 v_bary; flat in int v_ext;\n"
     "layout(location = 0) out vec4 o_color;\n"
     "layout(location = 1) out vec4 o_attr;\n"
     "uniform sampler2D u_tex; uniform sampler2D u_texn; uniform int u_softa; uniform vec2 u_texsize;\n"
@@ -136,8 +142,8 @@ static const char* FS_POLY =
     "void main() {\n"
     /* distance (in pixels) to each of the triangle's edges that is also an edge of
      * the DS polygon: pixels within one DS pixel of one are edge-marking candidates */
-    "  vec3 gx = dFdx(v_bary), gy = dFdy(v_bary);\n"
-    "  vec3 dist = v_bary / max(sqrt(gx * gx + gy * gy), vec3(1e-6));\n"
+    "  vec3 bary = v_bary * SL_IN, gx = dFdx(bary), gy = dFdy(bary);\n"
+    "  vec3 dist = bary / max(sqrt(gx * gx + gy * gy), vec3(1e-6));\n"
     "  float eflag = 0.0;\n"
     "  for (int k = 0; k < 3; k++) if (((v_ext >> k) & 1) != 0 && dist[k] < u_edgew) eflag = 1.0;\n"
     "  ivec3 vc = ivec3(clamp(floor(v_color.rgb + 0.5), 0.0, 31.0));\n"
@@ -714,9 +720,19 @@ static const char* FS_GHOST =
     "void main() { vec3 c = pow(texture(u_cur, v_uv).rgb, vec3(2.2)); vec3 p = texture(u_prev, v_uv).rgb;\n"
     "  o_color = vec4(mix(c, p, u_keep), 1.0); }\n";
 
+/* OpenGL ES (phones) speaks nearly the same language: another version line, number sizes said, and no
+ * "noperspective": the same straight-line interpolation is had by multiplying with w before and 1/w after. */
+static int g_gles;
+void gl_render_set_es(int on) { g_gles = on; }
+static const char HEAD_GL[] = "#version 330 core\n#define SCREEN_LINEAR noperspective\n#define SL_OUT 1.0\n#define SL_IN 1.0\n";
+static const char HEAD_ES[] = "#version 310 es\nprecision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D; "
+                              "precision highp isampler2D;\n#define SCREEN_LINEAR\n#define SL_OUT gl_Position.w\n#define SL_IN gl_FragCoord.w\n";
 static GLuint compile(GLenum type, const char* src) {
     GLuint s = p_glCreateShader(type);
-    p_glShaderSource(s, 1, &src, NULL);
+    static const char VER[] = "#version 330 core\n";
+    if (!strncmp(src, VER, sizeof VER - 1)) src += sizeof VER - 1;
+    const char* parts[2] = { g_gles ? HEAD_ES : HEAD_GL, src };
+    p_glShaderSource(s, 2, parts, NULL);
     p_glCompileShader(s);
     GLint ok; p_glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) { char log[2048]; p_glGetShaderInfoLog(s, sizeof log, NULL, log); fprintf(stderr, "GL shader error:\n%s\n", log); return 0; }

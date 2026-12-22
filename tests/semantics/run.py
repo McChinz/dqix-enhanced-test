@@ -87,7 +87,8 @@ static uint32_t rnd(void) {
 }
 
 """
-HARNESS_MAIN = r"""int main(int argc, char** argv) {
+HARNESS_MAIN = r"""static unsigned long long g_total;
+int main(int argc, char** argv) {
     FILE* f = fopen(argv[1], "rb");
     fread(ram, 1, RAM_SIZE, f); fclose(f);
     int iters = argc > 2 ? atoi(argv[2]) : 20000;
@@ -102,6 +103,7 @@ HARNESS_MAIN = r"""int main(int argc, char** argv) {
             tests[t].recomp(&c);
             uint32_t want = tests[t].native(a, b, cc, d);
             checked++;
+            g_total += g_cyc; g_cyc = 0;
             if (c.r[0] != want || c.r[13] != 0x02780000u) {
                 failed++;
                 if (bad++ < 3) printf("FAIL %s(%08x,%08x,%08x,%08x): recomp %08x native %08x sp %08x\n",
@@ -110,6 +112,7 @@ HARNESS_MAIN = r"""int main(int argc, char** argv) {
         }
         printf("%-20s %s\n", tests[t].name, bad ? "FAIL" : "ok");
     }
+    printf("cycles %llu\n", g_total);
     printf("%ld checks, %ld failures\n", checked, failed);
     return failed != 0;
 }
@@ -130,6 +133,20 @@ void rt_log(int l, const char* f, ...) { (void)l; (void)f; }
 _Noreturn void rt_fatal(const char* f, ...) { fprintf(stderr, "fatal: %s\n", f); exit(6); }
 const RecompFunc* dispatch_find(Core* k, uint32_t a) { (void)k; (void)a; return NULL; }
 void bios7_swi(Cpu* c, uint32_t n) { bios_swi(c, n); }
+"""
+DIRECT_GLOBALS = r"""
+extern Cpu g_arm9, g_arm7;
+uint8_t g_main_ram[MAIN_RAM_MAX], g_itcm[ITCM_SIZE], g_dtcm[DTCM_SIZE], g_wram7[WRAM7_SIZE], g_direct_filter[2][0x2000];
+uint32_t g_main_ram_size = MAIN_RAM_MAX, g_dtcm_base, g_overlay_area_start, g_overlay_area_end;
+int g_dtcm_enabled, g_itcm_enabled, g_tx_any;
+uint8_t* g_rom; size_t g_rom_size;
+const RecompFunc* direct_find(Core* k, uint32_t a) { (void)k; (void)a; return NULL; }
+int direct_call_special(uint32_t a) { (void)a; return 0; }
+int gx_tag_begin(int t) { return t; }
+void gx_tag_end(int t) { (void)t; }
+void dispatch_call(Cpu* c, uint32_t t, uint32_t from) { (void)c; (void)t; (void)from; }
+#define X7(t, n) t mem7_read##n(uint32_t a) { return mem_read##n(a); } void mem7_write##n(uint32_t a, t v) { mem_write##n(a, v); }
+X7(uint8_t, 8) X7(uint16_t, 16) X7(uint32_t, 32)
 """
 INTERP_MAIN = r"""
 void interp_call(Core* k, uint32_t target);
@@ -234,6 +251,27 @@ def run_mode(mode, iters):
     print(r2.stdout + r2.stderr)
     if r2.returncode:
         return False
+    # And the direct build's (Android: runtime/direct.h), for each CPU; its cycles should be the recompiler's
+    for cpu in ("9", "7"):
+        hd = hi.replace("static uint8_t ram[RAM_SIZE];", "#define ram g_main_ram").replace("uint32_t g_cyc;", "uint32_t g_cyc, g_cyc7;")
+        hd = hd.replace("void recomp_budget_expired(Cpu* c) { (void)c;", "void recomp_budget_expired(Cpu* c) { (void)c; g_total += c == &g_arm7 ? g_cyc7 : g_cyc; g_cyc = g_cyc7 = 0;")
+        hd = hd.replace('#include "nds.h"', '#include "nds.h"\n#include "direct.h"\n#include "text_hd.h"\nstatic unsigned long long g_total;\n' + DIRECT_GLOBALS)
+        if cpu == "7":
+            hd = hd.replace("interp_call(&g_c9", "interp_call(&g_c7").replace("g_arm9.r[", "g_arm7.r[").replace("memset(&g_arm9, 0, sizeof g_arm9)", "memset(&g_arm7, 0, sizeof g_arm7)")
+        hd = hd.replace('    printf("%ld checks', '    recomp_budget_expired(&g_arm9); recomp_budget_expired(&g_arm7); printf("cycles %llu\\n", g_total);\n    printf("%ld checks')
+        open(f"{gen}/harness_direct.c", "w").write(hd)
+        sh("gcc", "-O2", "-w", "-DDQIX_DIRECT", *PORTABLE, "-o", f"{d}/test_direct", f"-I{rt}", f"-I{gen}", f"{gen}/harness_direct.c",
+           os.path.join(rt, "interp.c"), os.path.join(rt, "interp7.c"), cases, "-lm")
+        r3 = subprocess.run([f"{d}/test_direct", f"{d}/image.bin", str(iters)], capture_output=True, text=True)
+        print(f"--- {mode} through the direct build's interpreter, ARM{cpu}")
+        print(r3.stdout + r3.stderr)
+        if r3.returncode:
+            return False
+        mine, theirs = (int(re.search(r"^cycles (\d+)", x, re.M).group(1)) for x in (r3.stdout, r.stdout))
+        print(f"cycles: {mine / theirs:.3f} of the recompiled code's")
+        if not 0.7 < mine / theirs < 1.3:
+            print("the interpreter's time is too far from the recompiled code's")
+            return False
     print(f"=== {mode}: {len(funcs)} functions recompiled ({rc.stats['insns']} instructions)")
     print(r.stdout + r.stderr)
     return r.returncode == 0

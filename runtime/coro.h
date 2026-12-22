@@ -13,7 +13,7 @@ static inline void coro_create(Coro* c, void (*fn)(void), size_t stack) {
 static inline void coro_switch(Coro* from, Coro* to) { (void)from; SwitchToFiber(to->fiber); }
 static inline void coro_destroy(Coro* c) { if (c->fiber) DeleteFiber(c->fiber); c->fiber = NULL; }
 #else
-#include <ucontext.h>
+#include "ctx.h"
 typedef struct { ucontext_t ctx; void* stack; } Coro;
 static inline void coro_init_main(Coro* c) { c->stack = NULL; }
 static inline void coro_create(Coro* c, void (*fn)(void), size_t stack) {
@@ -24,6 +24,6 @@ static inline void coro_create(Coro* c, void (*fn)(void), size_t stack) {
     c->ctx.uc_link = NULL;
     makecontext(&c->ctx, fn, 0);
 }
-static inline void coro_switch(Coro* from, Coro* to) { swapcontext(&from->ctx, &to->ctx); }
+static inline void coro_switch(Coro* from, Coro* to) { (void)swapcontext(&from->ctx, &to->ctx); }
 static inline void coro_destroy(Coro* c) { free(c->stack); c->stack = NULL; }
 #endif

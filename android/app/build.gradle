@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+// SDL 2 (its Java half and its source): fetched by the workflow, or: git clone -b release-2.32.10 https://github.com/libsdl-org/SDL android/SDL
+def sdl = rootProject.file('SDL')
+def version = file('../../runtime/version.h').text.find(/DQIX_VERSION "([^"]+)"/) { it[1] }
+
+android {
+    namespace 'io.github.mcchinz.dqix'
+    compileSdk 34
+    ndkVersion '26.3.11579264'
+    defaultConfig {
+        applicationId 'io.github.mcchinz.dqix'
+        minSdk 26
+        targetSdk 34
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName "$version-android${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+        externalNativeBuild { cmake { arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'; targets 'main', 'SDL2' } }
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    // One key for every build, so a new version installs over the old one and keeps the saves.
+    // It is in the open (test builds only): it proves nothing about who made an APK.
+    signingConfigs { test { storeFile file('test.keystore'); storePassword 'android'; keyAlias 'test'; keyPassword 'android' } }
+    buildTypes {
+        debug { signingConfig signingConfigs.test }
+        release { signingConfig signingConfigs.test; minifyEnabled false }
+    }
+    externalNativeBuild { cmake { path 'jni/CMakeLists.txt'; version '3.22.1' } }
+    sourceSets.main {
+        java.srcDirs = ['src/main/java', new File(sdl, 'android-project/app/src/main/java')]
+        assets.srcDirs = [layout.buildDirectory.dir('gameassets').get().asFile]
+    }
+    packaging { jniLibs { useLegacyPackaging true } }       // SDL opens libmain.so by its path
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    lint { abortOnError false; checkReleaseBuilds false }
+}
+
+// the project's own files the game reads next to it (nothing of the game's)
+tasks.register('gameAssets', Sync) {
+    into layout.buildDirectory.dir('gameassets')
+    ['fonts', 'skins', 'backdrops', 'mods'].each { d -> from(rootProject.file("../$d")) { into "game/$d" } }
+}
+preBuild.dependsOn 'gameAssets'
