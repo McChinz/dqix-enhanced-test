@@ -32,7 +32,7 @@ jobs:
         run: python3 tests/semantics/run.py 2000
       - name: A whole (tiny) DS program, 4 MB and 8 MB
         run: |
-          make -f build.mk DIRECT=1 TLS=0 OUT=dqix-direct -j4 2>&1 | grep -E 'error|\*\*\*' ; test -x dqix-direct
+          make -f build.mk DIRECT=1 TLS=0 OUT=dqix-direct -j4 > build.log 2>&1 || { grep -E 'error|undefined|\*\*\*' build.log; exit 1; }
           python3 tests/direct/run.py ./dqix-direct
       - name: Speed (the DS's main processor always busy; 16.7 ms a frame is full speed)
         run: |
