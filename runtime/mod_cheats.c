@@ -97,6 +97,18 @@ __attribute__((constructor)) static void mc_start(void) {
     }
 }
 #else
+#ifdef __ANDROID__
+/* (no named shared memory there, and no other consoles in the process: a plain block, the same one for the same name) */
+static void* shared_block(const char* what, size_t size) {
+    static struct { char what[24]; void* p; } made[4];
+    for (int i = 0; i < 4; i++) {
+        if (made[i].p && !strcmp(made[i].what, what)) return made[i].p;
+        if (!made[i].p) { snprintf(made[i].what, sizeof made[i].what, "%s", what); return made[i].p = calloc(1, size); }
+    }
+    return NULL;
+}
+static void shared_gone(void) {}
+#else
 /* a named block of memory of this process (/dev/shm): the other players' consoles in it (copies of dqixcore.so) and the tests find it by the name.
  * /dev/shm is open to every user of the PC and the name can be guessed: only a block that is this user's own and closed to others is used */
 static void* shared_block(const char* what, size_t size) {
@@ -116,6 +128,7 @@ static void shared_gone(void) {
     snprintf(name, sizeof name, "/dqix-mod-cheats-%ld", (long)getpid()); shm_unlink(name);
     snprintf(name, sizeof name, "/dqix-mod-hostcheats-%ld", (long)getpid()); shm_unlink(name);
 }
+#endif
 static void mc_start_here(void) {
     shared_gone();                  /* what is there under this process number already (a restart keeps the number) */
     McBox* b = (McBox*)shared_block("cheats", sizeof(McBox));
