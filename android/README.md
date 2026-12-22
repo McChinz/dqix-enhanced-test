@@ -4,7 +4,7 @@ The PC version compiles your ROM into a program on your PC. A phone can't do tha
 straight from the ROM with the project's interpreter (`runtime/interp.c`, `runtime/direct.h`). The app has nothing of
 the game in it: you add your own ROM on the device.
 
-**Needs** a 64-bit ARM device with Android 8 or newer and OpenGL ES 3.1. A controller (built in, like the Retroid's, or
+**Needs** a 64-bit ARM device with Android 10 or newer and OpenGL ES 3.1. A controller (built in, like the Retroid's, or
 connected) is assumed; the touch screen is the DS's.
 
 1. Install the APK (the *Android* workflow's result on GitHub, or build it as below).

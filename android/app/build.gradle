@@ -10,7 +10,7 @@ android {
     ndkVersion '26.3.11579264'
     defaultConfig {
         applicationId 'io.github.mcchinz.dqix'
-        minSdk 26
+        minSdk 29
         targetSdk 34
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
         versionName "$gameVersion-android${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
