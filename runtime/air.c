@@ -195,7 +195,11 @@ int air_init(const char* name, int index, int count) {
     g_air = (AirShared*)MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size);
 #else
     snprintf(nm, sizeof nm, "/dqix-air-%s", name);
+#ifdef __ANDROID__
+    int fd = -1;                                                 /* (its C library has no shm_open; only sessions share memory) */
+#else
     int fd = shm_open(nm, O_CREAT | O_RDWR, 0600);
+#endif
     if (fd < 0) { LOG_WARN("air: cannot open shared memory %s\n", nm); return 0; }
     /* macOS sizes a POSIX shared memory object only once: the second console's
      * ftruncate fails there, and finds it already the right size */
