@@ -48,9 +48,9 @@ int main(void) {
     /* a TEX0 block with two textures */
     uint32_t b = 0x02300000; memcpy(AT(b), "TEX0", 4); w32(b + 4, 0x200); w32(b + 8, 0x0100); w16(b + 14, 0x3C);
     uint32_t d = b + 0x3C; *AT(d + 1) = 2; w16(d + 6, 8 + 12); uint32_t e = d + 20; w16(e, 8); w16(e + 2, 4 + 16);
-    w32(e + 4, 3u << 26 | 0x40); w32(e + 12, 3u << 26 | 0x80); memcpy(AT(e + 20), "kabe01", 6); memcpy(AT(e + 36), "Mado_a", 6);
+    w32(e + 4, 3u << 26 | 0x40); w32(e + 12, 3u << 26 | 0x80); memcpy(AT(e + 20), "taimatu1", 8); memcpy(AT(e + 36), "Mado_a", 6);
     for (int i = 0; i < 200; i++) { g_frame++; place_now(); }
-    int ok = place_window_texture(3u << 26 | 0x180 | 3 << 16) && !place_window_texture(3u << 26 | 0x140);
-    printf("%s place: the texture called a window, and not the wall\n", ok ? "ok  " : "FAIL"); bad |= !ok;
+    int ok = place_window_texture(3u << 26 | 0x180 | 3 << 16) && !place_window_texture(3u << 26 | 0x140) && place_fire_texture(3u << 26 | 0x140) && !place_fire_texture(3u << 26 | 0x180);
+    printf("%s place: the textures called a window and a torch\n", ok ? "ok  " : "FAIL"); bad |= !ok;
     return bad;
 }

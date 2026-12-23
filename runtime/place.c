@@ -52,15 +52,20 @@ static int is_name(const char* m) {
 /* ---------------------------------------------------------------- the textures' names (Nitro's TEX0 blocks, where the game
  * keeps them): a window is often called one. Their addresses count from the block's own place in texture memory. */
 #define WIN_MAX 64
-static uint32_t g_win[WIN_MAX]; static int g_nwin;
+static uint32_t g_win[WIN_MAX], g_fire[WIN_MAX]; static int g_nwin, g_nfire;
 #define TEX_KEY(p) ((p) & 0x3FF0FFFFu)       /* address, size, format */
 static int says_window(const char* n) {
     static const char* const W[] = { "mado", "window", "garasu", "glass", "wind0", "_win", "win_", "win0", "sutend", "stain" };
     for (size_t i = 0; i < sizeof W / sizeof *W; i++) if (strstr(n, W[i])) return 1;
     return 0;
 }
+static int says_fire(const char* n) {
+    static const char* const W[] = { "fire", "flame", "honoo", "taima", "torch", "lamp", "lantern", "candle", "rousoku", "kagari", "danro", "akari" };
+    for (size_t i = 0; i < sizeof W / sizeof *W; i++) if (strstr(n, W[i])) return 1;
+    return 0;
+}
 static void names_scan(const Place* p, int say) {
-    g_nwin = 0;
+    g_nwin = g_nfire = 0;
     int blocks = 0, names = 0; char line[1000]; int l = 0; line[0] = 0;
     for (uint32_t o = 0; o + 0x40 <= g_main_ram_size; o += 4) {
         const uint8_t* b = g_main_ram + o;
@@ -79,12 +84,16 @@ static void names_scan(const Place* p, int say) {
             names++;
             if (l < 900) l += snprintf(line + l, sizeof line - (size_t)l, " %s", s);
             uint32_t par = r32(ent + 4 + i * unit);
-            if (says_window(s) && g_nwin < WIN_MAX) g_win[g_nwin++] = TEX_KEY((par & ~0xFFFFu) | ((par + key) & 0xFFFFu));
+            uint32_t k = TEX_KEY((par & ~0xFFFFu) | ((par + key) & 0xFFFFu));
+            if (says_window(s) && g_nwin < WIN_MAX) g_win[g_nwin++] = k;
+            else if (says_fire(s) && g_nfire < WIN_MAX) g_fire[g_nfire++] = k;
         }
     }
-    if (say) fprintf(stderr, "place %s: %d texture blocks, %d names, %d windows:%s\n", p->map, blocks, names, g_nwin, line);
+    if (say) fprintf(stderr, "place %s: %d texture blocks, %d names, %d windows, %d fires:%s\n", p->map, blocks, names, g_nwin, g_nfire, line);
 }
 int place_window_texture(uint32_t texparam) { uint32_t k = TEX_KEY(texparam); for (int i = 0; i < g_nwin; i++) if (g_win[i] == k) return 1; return 0; }
+
+int place_fire_texture(uint32_t texparam) { uint32_t k = TEX_KEY(texparam); for (int i = 0; i < g_nfire; i++) if (g_fire[i] == k) return 1; return 0; }
 
 /* ---------------------------------------------------------------- */
 static Place g_now = { 0, 0, TOD_DAY, 0, 0, 0, "" };
@@ -125,8 +134,8 @@ const Place* place_now(void) {
     if (test < 0) { const char* e = getenv("DQIX_PLACE"); test = e && sscanf(e, "%d,%d", &tin, &tt) == 2; }   /* tests: inside, time */
     if (test) { p.inside = tin; p.time = tt & 3; }
     if (!p.battle) last = p;
-    if (strcmp(seen, p.map)) { snprintf(seen, sizeof seen, "%s", p.map); scans = 0; next = g_frame + 30; g_nwin = 0; }
-    if (p.inside && scans < 3 && g_frame >= next) { names_scan(&p, scans == 1); scans++; next = g_frame + 90; }
+    if (strcmp(seen, p.map)) { snprintf(seen, sizeof seen, "%s", p.map); scans = 0; next = g_frame + 30; g_nwin = g_nfire = 0; }
+    if (scans < 3 && g_frame >= next) { names_scan(&p, scans == 1); scans++; next = g_frame + 90; }
     g_now = p;
     return &g_now;
 }

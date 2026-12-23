@@ -75,7 +75,7 @@ def models(scene=False):
     w(0xC8, n10((-.4, -.6, -.7))); w(0xCC, 0x7FFF)
     w(0xC0, (20 | 14 << 5 | 8 << 10) | (9 | 8 << 5 | 10 << 10) << 16); w(0xC4, 0)
     texels = "static const u16 TEXELS[] = {0x8000};\n"
-    if scene in ("town", "room"):
+    if scene in ("town", "room", "cave"):
         """A little town as the DS would draw it: textured, no light on it; a cel-shaded hero in the middle; a window's box over it."""
         rnd = random.Random(4)
         def tex(fn):
@@ -99,6 +99,21 @@ def models(scene=False):
         def bark(x, y):
             v = rnd.uniform(-1, 1) + (3 if x % 7 < 3 else -1)
             return 15 + v, 10 + v * .7, 6 + v * .5
+        def flame(x, y):                                        # white-yellow inside, orange round it, nothing elsewhere
+            h = (63 - y) / 63; wd = 26 * min(1, h * 5 + .3) * max(0, 1 - h) ** .8 + 1; d = abs(x - 31 - 5 * sin(h * 7)) / wd
+            if d > 1 or h > .95: return 0
+            c = (31, 30, 19) if d < .35 - h * .1 else (31, 25, 7) if d < .65 else (31, 15, 3)
+            return 0x8000 | c[0] | c[1] << 5 | c[2] << 10
+        def villager(x, y):                                     # a sprite: yellow hair, warm skin, a blue coat, dark lines
+            d = ((x - 31) ** 2 + (y - 16) ** 2) ** .5
+            c = (6, 4, 3) if 13 < d < 15 else ((31, 26, 8) if y < 13 else (31, 25, 18)) if d <= 13 else (8, 11, 24) if y >= 29 and abs(x - 31) < 6 + (y - 29) * .3 else None
+            return 0x8000 | c[0] | c[1] << 5 | c[2] << 10 if c else 0
+        pictures = [f(x, y) for f in (flame, villager) for y in range(64) for x in range(64)]
+        if scene == "cave":
+            def rock(x, y):
+                v = rnd.uniform(-2, 2) + 3 * sin(x * .4 + 2 * sin(y * .2)) * sin(y * .35)
+                return 15 + v, 14 + v, 14 + v
+            grass = brick = roof = path = rock
         if scene == "room":                                     # planks, plaster over panels, a window, a wall with a window in it
             def wood(x, y):
                 v = rnd.uniform(-1, 1) + (x // 16 * 5 % 3) - (5 if x % 16 == 0 or (y + x // 16 * 23) % 64 == 0 else 0)
@@ -111,7 +126,7 @@ def models(scene=False):
             def built_in(x, y):
                 return pane((x - 20) * 64 // 24, (y - 10) * 64 // 28) if 20 <= x < 44 and 10 <= y < 38 else wallpaper(x, y)
             grass, brick, roof, path = wood, wallpaper, pane, built_in
-        texels = "static const u16 TEXELS[] = {" + ",".join(map(str, sum(map(tex, (grass, brick, roof, path, leaf, bark)), []))) + "};\n"
+        texels = "static const u16 TEXELS[] = {" + ",".join(map(str, sum(map(tex, (grass, brick, roof, path, leaf, bark)), []) + pictures)) + "};\n"
         view = rot(.62, 0, (0, -.7, -11))
         def use(n, c=(31, 31, 31)):
             w(0x104, 0)
@@ -126,7 +141,19 @@ def models(scene=False):
             for (r0, y0), (r1, y1) in zip(rings, rings[1:]):
                 for i in range(n):
                     quad([P(i, r0, y0), P(i + 1, r0, y0), P(i + 1, r1, y1), P(i, r1, y1)], [(i / 3, 0), ((i + 1) / 3, 0), ((i + 1) / 3, .6), (i / 3, .6)])
-        if scene == "room":
+        def torch(x, z, y=0):
+            use(5); spun(x, z, 5, ((.05, y + .75), (.05, y)))
+            use(6); quad([(x - .2, y + 1.3, z), (x + .2, y + 1.3, z), (x + .2, y + .7, z), (x - .2, y + .7, z)], [(0, 0), (1, 0), (1, 1), (0, 1)])
+        def person(x, z):
+            use(7); quad([(x - .4, 1.1, z), (x + .4, 1.1, z), (x + .4, 0, z), (x - .4, 0, z)], [(0, 0), (1, 0), (1, 1), (0, 1)])
+        if scene == "cave":
+            matrix(2, rot(.62, 0, (0, -.7, -9))); w(0xA4, 0x1F80C0 | 3 << 24); use(0)
+            for i in range(-5, 5):
+                for j in range(-4, 4): quad([(i, 0, j), (i + 1, 0, j), (i + 1, 0, j + 1), (i, 0, j + 1)], [(i / 2, j / 2), (i / 2 + .5, j / 2), (i / 2 + .5, j / 2 + .5), (i / 2, j / 2 + .5)])
+            wall((-5, -4), (5, -4), 0, 3); wall((-5, 4), (-5, -4), 0, 3); wall((5, -4), (5, 4), 0, 3)
+            for x, z in ((-2, -1.8), (2.2, -1.2), (-1.2, 2)): spun(x, z, 7, ((.4, 3), (.35, 1.5), (.5, 0)))
+            torch(-3.4, -2.6); torch(1, -3.2); torch(3.6, 1); person(1.1, .6)
+        elif scene == "room":
             """A room: two walls and a back wall; a window hung on the left one, another part of the back wall's own texture."""
             matrix(2, rot(.75, 0, (0, -.9, -8.2))); w(0xA4, 0x1F80C0 | 3 << 24)
             use(0)
@@ -157,7 +184,7 @@ def models(scene=False):
                 for j in range(-7, 5):
                     if (i in (-1, 0) or j == -1) == (n == 3):
                         quad([(i, 0, j), (i + 1, 0, j), (i + 1, 0, j + 1), (i, 0, j + 1)], [(i / 2, j / 2), (i / 2 + .5, j / 2), (i / 2 + .5, j / 2 + .5), (i / 2, j / 2 + .5)])
-        for x0, z0, x1, z1 in () if scene == "room" else ((-5.6, -5.4, -2.4, -2.6), (2.2, -5.8, 5.4, -3)):
+        for x0, z0, x1, z1 in () if scene != "town" else ((-5.6, -5.4, -2.4, -2.6), (2.2, -5.8, 5.4, -3)):
             use(1); wall((x0, z1), (x1, z1), 0, 1.8); wall((x1, z1), (x1, z0), 0, 1.8); wall((x0, z0), (x0, z1), 0, 1.8)
             xm = (x0 + x1) / 2
             quad([(xm, 3.1, z1), (xm, 3.1, z1), (x1, 1.8, z1), (x0, 1.8, z1)], [(.8, 0), (.8, 0), (1.6, .6), (0, .6)])
@@ -167,13 +194,13 @@ def models(scene=False):
             use(None, (7, 5, 4)); quad([(xm - .35, 1.1, z1 + .02), (xm + .35, 1.1, z1 + .02), (xm + .35, 0, z1 + .02), (xm - .35, 0, z1 + .02)], [(0, 0)] * 4)
             use(None, (31, 29, 18))
             for xw in (x0 + .5, x1 - 1): quad([(xw, 1.3, z1 + .02), (xw + .5, 1.3, z1 + .02), (xw + .5, .8, z1 + .02), (xw, .8, z1 + .02)], [(0, 0)] * 4)
-        trees = () if scene == "room" else ((-3.6, .9), (3.4, 1.3), (5.6, -.8), (-6.2, -.4), (-1.7, -6.6), (1.4, -7), (6.6, 2.4))
+        trees = () if scene != "town" else ((-3.6, .9), (3.4, 1.3), (5.6, -.8), (-6.2, -.4), (-1.7, -6.6), (1.4, -7), (6.6, 2.4))
         use(5)
         for x, z in trees: spun(x, z, 6, ((.22, 1), (.26, 0)))
         use(4)
         for x, z in trees: spun(x, z, 7, ((0, 2.7), (.6, 2.3), (.85, 1.6), (.55, .95), (0, .8)))
         use(5)                                                  # a well
-        if scene == "town": spun(1.9, -1.9, 8, ((.45, .5), (.45, 0)))
+        if scene == "town": spun(1.9, -1.9, 8, ((.45, .5), (.45, 0))); torch(-1.4, .6); person(-3, -1.4)
         # the hero
         w(0xA4, 0x1F00E1 | 9 << 24)
         for c, n, rings in (((8, 12, 26), 6, ((.13, .72), (.2, .6), (.27, .12))), ((29, 22, 17), 7, ((.0, 1.12), (.17, 1.05), (.21, .9), (.14, .72), (0, .68)))):
@@ -258,7 +285,7 @@ def models(scene=False):
 
 def make_rom(path, high, overlay, naming=False, model=False):
     d = tempfile.mkdtemp(prefix="direct_")
-    open(f"{d}/models.h", "w").write(models("room" if model == 4 else "town" if model == 3 else model == 2))
+    open(f"{d}/models.h", "w").write(models("cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
     h = ["-DHIGH"] if high else []
     sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), *(["-DMODELS"] if model else []), f"-I{d}", "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
@@ -287,7 +314,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok

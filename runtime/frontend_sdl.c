@@ -889,6 +889,9 @@ static void settings_load(void) {
         else if (!strcmp(key, "smooth_textures")) g_smooth = atoi(val) != 0;
         else if (!strcmp(key, "outlines")) g_gl_outline = !strcmp(val, "medium") ? 2 : !strcmp(val, "ds") ? 0 : 1;
         else if (!strcmp(key, "hd2d_look")) { g_hd2d = atoi(val); if (g_hd2d < 0 || g_hd2d > 2) g_hd2d = 0; }
+        else if (!strcmp(key, "hd2d_lamps")) g_hd2d_lamps = atoi(val) != 0;
+        else if (!strcmp(key, "hd2d_air")) g_hd2d_motes = atoi(val) != 0;
+        else if (!strcmp(key, "hd2d_clouds")) g_hd2d_clouds = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_blur")) g_hd2d_blur = atoi(val) != 0;
         else if (!strcmp(key, "smooth_scenery")) g_smooth_scenery = atoi(val) != 0;
         else if (!strcmp(key, "scenery_shading")) g_scene_shade = atoi(val) != 0;
@@ -977,6 +980,7 @@ static void settings_save(void) {
     fprintf(f, "smooth_models = %d\n", g_smooth_models != 0);
     fprintf(f, "hd2d_look = %d\n", g_hd2d);
     fprintf(f, "hd2d_blur = %d\n", g_hd2d_blur != 0);
+    fprintf(f, "hd2d_lamps = %d\nhd2d_air = %d\nhd2d_clouds = %d\n", g_hd2d_lamps != 0, g_hd2d_motes != 0, g_hd2d_clouds != 0);
     fprintf(f, "smooth_scenery = %d\n", g_smooth_scenery != 0);
     fprintf(f, "scenery_shading = %d\n", g_scene_shade != 0);
     fprintf(f, "soft_shadows = %d\n", g_gl_soft_alpha != 0);
@@ -1754,7 +1758,7 @@ static void report_window_shot(int w, int h) {
  * is on screen, nothing personal (no names, addresses or Wi-Fi ID). */
 static void settings_save(void);
 static void report_display(const char* dir) {
-    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
+    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
         "single_screen", "small_screen_corner", "small_screen_size", "small_screen_hidden", "small_screen_opacity", "swap_screens",
         "second_window", "second_window_fullscreen", "walk_any_direction", "fullscreen", "dslite_filter", "lcd_colors", "pixel_grid",
         "motion_blur", "backlight", "screen_gap", "console", "integer_scaling", "actual_size" };
@@ -2691,6 +2695,8 @@ static void menu_sync(void) {
     for (int i = MI_CH_FIRST; i <= MI_CH_LAST; i++) { menu_check(i, cheats_checked(i)); menu_enable(i, cheats_available() || i == MI_CH_HELP); }
     for (int i = 0; i < 3; i++) { menu_check(MI_HD2D0 + i, g_hd2d == i); menu_enable(MI_HD2D0 + i, g_gl && !g_classic); }
     for (int i = 0; i < 3; i++) { menu_check(MI_PLACE0 + i, place_override() == i); menu_enable(MI_PLACE0 + i, g_gl && !g_classic && g_hd2d); }
+    menu_check(MI_HD2D_LAMPS, g_hd2d_lamps != 0); menu_check(MI_HD2D_MOTES, g_hd2d_motes != 0); menu_check(MI_HD2D_CLOUDS, g_hd2d_clouds != 0);
+    for (int i = MI_HD2D_LAMPS; i <= MI_HD2D_CLOUDS; i++) menu_enable(i, g_gl && !g_classic && g_hd2d);
     menu_check(MI_HD2D_BLUR, g_hd2d_blur != 0); menu_enable(MI_HD2D_BLUR, g_gl && !g_classic && g_hd2d);
     menu_check(MI_SMOOTH_SCENERY, g_smooth_scenery != 0); menu_enable(MI_SMOOTH_SCENERY, g_gl && !g_classic);
     menu_check(MI_SCENE_SHADE, g_scene_shade != 0); menu_enable(MI_SCENE_SHADE, g_gl && !g_classic);
@@ -5111,6 +5117,9 @@ static void do_action(int id) {
         place_set_override(id - MI_PLACE0);
         notice("Light here: %s", id == MI_PLACE0 ? "automatic" : id == MI_PLACE1 ? "as outdoors, from now on" : "as indoors, from now on");
         break;
+    case MI_HD2D_LAMPS: g_hd2d_lamps = !g_hd2d_lamps; notice("Lamp and fire light: %s", g_hd2d_lamps ? "on" : "off"); break;
+    case MI_HD2D_MOTES: g_hd2d_motes = !g_hd2d_motes; notice("Dust, leaves, fireflies, embers: %s", g_hd2d_motes ? "on" : "off"); break;
+    case MI_HD2D_CLOUDS: g_hd2d_clouds = !g_hd2d_clouds; notice("Cloud shadows: %s", g_hd2d_clouds ? "on" : "off"); break;
     case MI_HD2D_BLUR:
         g_hd2d_blur = !g_hd2d_blur;
         notice("Miniature blur: %s", g_hd2d_blur ? "on" : "off");

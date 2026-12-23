@@ -16,4 +16,5 @@ int  place_override(void);             /* this place, by the player's own choice
 void place_set_override(int how);      /* ...kept in places.txt */
 /* The names of the textures in memory that say "window": is this one of them? (by TEXIMAGE_PARAM) */
 int  place_window_texture(uint32_t texparam);
+int  place_fire_texture(uint32_t texparam);        /* ...or that say "fire", "lamp" */
 #endif

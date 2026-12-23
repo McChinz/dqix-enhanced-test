@@ -19,7 +19,8 @@ bright things, richer colours, and a miniature's blur in front of and behind the
 from the finished picture's depth, so everything the game draws in 3D gets it. Windows and text are left alone. It needs a 3D
 resolution of 2x or more. The picture behind the menu changes as you switch. The light is the game's own hour: golden in
 the morning, the sun from the top left by day, low and orange in the evening, the moon from the right at night. Indoors there
-is no sun: only what comes through the windows it can find in the walls. If a place is taken for the wrong kind, say so in
+is no sun: only what comes through the windows it can find in the walls. Flames, lamps and (after dark) lit windows light what
+is near them; dust, leaves, fireflies and embers float about; clouds' shadows drift over the ground. Each of the three has a switch. If a place is taken for the wrong kind, say so in
 the same menu (kept in `places.txt`). The log says what it had to work with ("3D look").
 
 **Smooth models** (Graphics, on here by default) rounds the characters' and monsters' angular outlines while the game

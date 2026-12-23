@@ -208,20 +208,21 @@ static const char* FS_POST =
     "uniform int u_fog; uniform int u_fog_alpha_only; uniform vec4 u_fogcol; uniform float u_fogtab[32];\n"
     "uniform int u_fogoff; uniform int u_fogshift; uniform int u_wbuf;\n"
     "uniform sampler2D u_ao; uniform int u_shade; uniform float u_hd;\n"
-    "uniform vec3 u_cshade, u_clit, u_cbeam; uniform vec4 u_how; uniform int u_inside;\n"   /* how: the shadows' depth, the relief's, and where it is lit from (x) */
+    "uniform vec3 u_cshade, u_clit, u_cbeam; uniform vec4 u_how; uniform int u_inside; uniform sampler2D u_lamps; uniform float u_lampk;\n"   /* how: the shadows' depth, the relief's, and where it is lit from (x) */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
     "  vec4 c = texelFetch(u_color, p, 0); vec4 at = texelFetch(u_attr, p, 0);\n"
     /* scenery shading: the 4x4 pattern averaged away, without reaching over to something nearer or farther */
     "  if (u_shade != 0 && at.a > (u_hd > 0.0 ? 0.7 : 0.9)) {\n"
-    "    ivec2 h = p / 2, hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, w = 0.0; vec4 s = vec4(0.0);\n"
+    "    ivec2 h = p / 2, hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, w = 0.0; vec4 s = vec4(0.0); vec3 fire = vec3(0.0);\n"
     "    float slope = fwidth(d0) * 6.0 + 1e-6 + (1.0 - d0) * (u_wbuf != 0 ? 0.0 : 0.02) + (u_wbuf != 0 ? d0 * 0.02 : 0.0);\n"
     "    for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {\n"
     "      ivec2 q = clamp(h + ivec2(x, y), ivec2(0), hs - 1);\n"
     "      float k = max(1.0 - abs(texelFetch(u_depth, min(q * 2, fs - 1), 0).r - d0) / slope, 0.0) + 1e-4;\n"
-    "      s += texelFetch(u_ao, q, 0) * k; w += k; }\n"
+    "      s += texelFetch(u_ao, q, 0) * k; fire += texelFetch(u_lamps, q, 0).rgb * k; w += k; }\n"
     "    s /= w; float me = at.a > 0.9 ? 1.0 : 0.45;\n"
     "    c.rgb *= mix(1.0, s.r, me);\n"
+    "    vec3 raw = c.rgb;\n"
     "    if (u_hd > 0.0) {\n"
     /* the HD-2D look's sun: warm where it reaches, cool where not; and the textures in relief, lit from the same side */
     "      float lit = clamp(s.b * 2.0 - 1.0, 0.0, 1.0); lit = smoothstep(-0.05, 0.7, lit) * mix(1.0, s.g, u_how.x);\n"
@@ -233,6 +234,8 @@ static const char* FS_POST =
     "        if (texelFetch(u_attr, q, 0).a > 0.9 && abs(texelFetch(u_depth, q, 0).r - d0) < slope * 2.0) {\n"
     "          vec3 l3 = vec3(0.299, 0.587, 0.114); float up = dot(texelFetch(u_color, p, 0).rgb - texelFetch(u_color, q, 0).rgb, l3);\n"
     "          c.rgb *= 1.0 + clamp(up * 1.3, -0.22, 0.22) * u_hd * u_how.y; } }\n"
+    "      vec3 lamp = raw * fire * (2.0 / w) * u_lampk * (at.a > 0.9 ? 1.0 : 0.8); lamp *= 1.0 - smoothstep(0.62, 0.85, dot(raw, vec3(0.299, 0.587, 0.114)));\n"
+    "      float lm = max(lamp.r, max(lamp.g, lamp.b)); if (lm > 0.002) { c.rgb += lamp / (1.0 + lm * 0.6); float top = max(c.r, max(c.g, c.b)); if (top > 0.72) c.rgb *= (0.72 + 0.23 * (1.0 - exp(-(top - 0.72) * 2.5))) / top; }\n"   /* lamps and fires, on top */
     "      c.rgb += u_cbeam * s.a * (u_inside != 0 ? 0.30 : 1.0) * u_hd * (1.0 - c.rgb * 0.7);\n"
     "      c.rgb = min(c.rgb, vec3(1.0));\n"
     "    }\n"
@@ -299,17 +302,22 @@ static const char* FS_POST =
  * The attributes' alpha says what a pixel is: 1 scenery, 0.8 a cel-shaded model, 0.6 flat (windows, pictures), 0 nothing. */
 static const char* FS_AO =
     "#version 330 core\n"
-    "in vec2 v_uv; out vec4 o_color;\n"
+    "in vec2 v_uv; layout(location = 0) out vec4 o_color; layout(location = 1) out vec4 o_lamp;\n"
     "uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform float u_px;\n"
     "uniform vec2 u_zw; uniform vec2 u_xy; uniform vec4 u_sun; uniform float u_rim;\n"
     "uniform int u_inside, u_nwin; uniform vec4 u_wc[6]; uniform vec3 u_wh[6], u_wv[6], u_wn[6], u_wb[6];\n"   /* a room's windows: middle and strength, half width, half height, into the room, their light's way */
     /* z = zw.x * w + zw.y; x, y = ndc * w * xy; sun: towards it (x right, y up, z away), w 1: wanted */
+    "uniform int u_nl; uniform vec4 u_lp[8], u_lc[8];\n"      /* flames and lamps: where and how far they reach; their colour, and 1: things stand in its light */
+    "uniform vec4 u_cx, u_cz, u_cloud;\n"                       /* the ground's x and z from here (in clouds); cloud: how dark, how far they have drifted */
+    "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
+    "float soft(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
     "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (u_wbuf != 0) return d * 4096.0;\n"
     "  float k = d * 2.0 - 1.0 - u_zw.x; return u_zw.y / (abs(k) < 1e-7 ? -1e-7 : k); }\n"
     "vec3 at(ivec2 q, vec2 sz) { float w = dist(q); vec2 n = (vec2(q) + 0.5) / sz * 2.0 - 1.0; return vec3(n * u_xy * w, w); }\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy) * 2, isz = textureSize(u_depth, 0); vec2 sz = vec2(isz); p = min(p, isz - 1);\n"
-    "  vec4 a = texelFetch(u_attr, p, 0); o_color = vec4(1.0, 1.0, 0.75, 0.0);\n"
+    "  vec4 a = texelFetch(u_attr, p, 0); o_color = vec4(1.0, 1.0, 0.75, 0.0); o_lamp = vec4(0.0);\n"
     "  if (a.a < (u_sun.w > 0.5 ? 0.7 : 0.9) || texelFetch(u_depth, p, 0).r >= 0.99999) return;\n"
     "  vec3 c = at(p, sz);\n"
     "  if (!(c.z > 0.0)) return;\n"
@@ -331,6 +339,22 @@ static const char* FS_AO =
     "  }\n"
     "  o_color.r = clamp(1.0 - occ / 12.0 * 2.6, 0.45, 1.0);\n"
     "  if (u_sun.w < 0.5) return;\n"
+    "  for (int i = 0; i < u_nl; i++) {\n"
+    "    vec3 d = u_lp[i].xyz - c; float far = length(d), k = far / u_lp[i].w; if (k >= 1.0) continue;\n"
+    "    d /= far + 1e-6; k = 1.0 - k * k; k = k * k * (0.25 + 0.75 * max(dot(n, d) * 0.75 + 0.25, 0.0)) * (0.35 + 0.65 / (1.0 + 6.0 * far * far / (u_lp[i].w * u_lp[i].w)));\n"
+    "    if (u_lc[i].w > 0.5 && dot(n, d) > 0.05) {\n"           /* something between here and the flame */
+    "      float len = min(far * 0.8, R * 4.0); vec3 o = c + n * R * 0.08;\n"
+    "      for (int j = 0; j < 8; j++) { vec3 v = o + d * len * (float(j) + 0.3 + turn) / 8.0; if (v.z <= 0.0) break;\n"
+    "        ivec2 q = ivec2(floor((v.xy / (u_xy * v.z) * 0.5 + 0.5) * sz)); if (q.x < 0 || q.y < 0 || q.x >= isz.x || q.y >= isz.y) break;\n"
+    "        float gap = v.z - dist(q); if (gap > R * 0.06 && gap < len * 0.5 && texelFetch(u_attr, q, 0).a > 0.7) { k *= 0.35; break; } }\n"
+    "    }\n"
+    "    o_lamp.rgb += u_lc[i].rgb * k;\n"
+    "  }\n"
+    "  o_lamp = vec4(min(o_lamp.rgb * 0.5, vec3(1.0)), 1.0);\n"
+    "  if (u_cloud.x > 0.0) {\n"
+    "    vec2 g2 = vec2(dot(u_cx, vec4(c, 1.0)), dot(u_cz, vec4(c, 1.0))) + u_cloud.yz;\n"
+    "    float m = soft(g2) * 0.62 + soft(g2 * 2.3 + 7.0) * 0.27 + soft(g2 * 5.1 + 3.0) * 0.11; o_color.g = 1.0 - u_cloud.x * smoothstep(0.50, 0.68, m);\n"
+    "  }\n"
     /* a room: light only from its windows. Each throws its own shape on the floor and the walls, softer the farther it goes, and
      * a little light around; and its beams show in the air between here and the eye */
     "  vec3 sun = u_sun.xyz;\n"
@@ -366,9 +390,25 @@ static const char* FS_AO =
     "    if (q.x < 0 || q.y < 0 || q.x >= isz.x || q.y >= isz.y) break;\n"
     "    if (texelFetch(u_attr, q, 0).a < 0.7) continue;\n"
     "    float gap = v.z - dist(q);\n"
-    "    if (gap > R * 0.05 && gap < len * 0.45) { o_color.g = smoothstep(0.55, 1.0, t); break; }\n"
+    "    if (gap > R * 0.05 && gap < len * 0.45) { o_color.g *= smoothstep(0.55, 1.0, t); break; }\n"
     "  }\n"
     "}\n";
+
+/* What floats in the air (motes, fireflies, leaves, embers) and the shine round a flame: small squares, soft where they meet
+ * things, on the picture before its glow. kind (uv's third): 0 a soft dot, 1 a leaf. */
+static const char* VS_BIT =
+    "#version 330 core\n"
+    "layout(location = 0) in vec4 a_at; layout(location = 1) in vec4 a_uv; layout(location = 2) in vec4 a_col; out vec4 v_uv; out vec4 v_col; out float v_w;\n"
+    "void main() { v_uv = a_uv; v_col = a_col; v_w = a_at.w; gl_Position = vec4(a_at.xy, 0.0, 1.0); }\n";
+static const char* FS_BIT =
+    "#version 330 core\n"
+    "in vec4 v_uv; in vec4 v_col; in float v_w; out vec4 o_color; uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform vec2 u_zw;\n"
+    "void main() { ivec2 p = ivec2(gl_FragCoord.xy); float k = texelFetch(u_attr, p, 0).a; if (k > 0.5 && k < 0.7) discard;\n"
+    "  float d = texelFetch(u_depth, p, 0).r, w; if (u_wbuf != 0) w = d * 4096.0; else { float t = d * 2.0 - 1.0 - u_zw.x; w = u_zw.y / (abs(t) < 1e-7 ? -1e-7 : t); }\n"
+    "  if (!(w > 0.0) || d >= 0.99999) w = 1e6;\n"
+    "  float r = length(v_uv.xy), a = v_uv.z > 0.5 ? 1.0 - smoothstep(0.75, 1.0, abs(v_uv.x) * 1.9 + v_uv.y * v_uv.y) : (1.0 - smoothstep(0.0, 1.0, r)); if (v_uv.z < 0.5) a *= a;\n"
+    "  a *= clamp((w - v_w) / v_uv.w + 1.0, 0.0, 1.0) * v_col.a; if (a <= 0.002) discard;\n"
+    "  o_color = vec4(v_col.rgb * a, v_uv.z > 0.5 ? a : 0.0); }\n";
 
 /* What the light is like (light_now): one of a few, or on the way from one to the next. */
 typedef struct {
@@ -935,7 +975,7 @@ static GLuint log_tex; static int log_w, log_h;                 /* the battle lo
 static GLuint ghost_tex[2], ghost_fbo[2]; static int ghost_cur = -1, ghost_w, ghost_h;
 static GLuint bd_tex[GL_MAX_BACKDROPS];                     /* the main menu's art, one per time of day */
 static GLuint skin_tex; static int skin_w, skin_h;          /* console photo (View > Console colour) */
-static GLuint vao_poly, vbo_poly, vao_quad, vbo_quad;
+static GLuint vao_poly, vbo_poly, vao_quad, vbo_quad, vao_bit, vbo_bit, prog_bit;
 static GLuint samplers[18];                                   /* [s_mode * 3 + t_mode]: clamp, repeat, mirror; +9: filtered (HD text textures) */
 /* ...always smooth: above 1x, textures with alpha levels (A3I5, A5I3: shadows,
  * glows, light) are drawn filtered, so their soft edges stay a gradient; at
@@ -948,7 +988,7 @@ static GLuint white_tex;
 
 typedef struct {
     GLuint fbo, color, attr, depth;                            /* polygon pass */
-    GLuint ao_fbo, ao;                                         /* scenery shading, at half the size */
+    GLuint ao_fbo, ao, lamp;                                         /* scenery shading, at half the size */
     GLuint post_fbo, post;                                     /* after edge marking / fog */
     int valid;
 } Fb3D;
@@ -960,6 +1000,7 @@ int g_hd2d =
 #else
     0;
 #endif
+int g_hd2d_lamps = 1, g_hd2d_motes = 1, g_hd2d_clouds = 1;           /* its fire and lamp light, its things in the air, its clouds' shadows */
 int g_hd2d_blur = 1;                                           /* HD-2D look: 0 off, 1 soft, 2 full; and its miniature blur */
 static int g_fb_latest = -1, g_fb_shown = -1;                  /* rendered last / visible this frame */
 static int g_fb_w, g_fb_h;                                     /* one DS screen at scale */
@@ -1347,6 +1388,9 @@ static void make_fbs(void) {
         p_glGenFramebuffers(1, &f->ao_fbo);
         p_glBindFramebuffer(GL_FRAMEBUFFER, f->ao_fbo);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->ao, 0);
+        f->lamp = new_tex(GL_RGBA8, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, f->lamp, 0);
+        p_glDrawBuffers(2, bufs);
         f->valid = 0;
     }
     for (int i = 0; i < 5; i++) {
@@ -1366,8 +1410,8 @@ static void make_fbs(void) {
 static void free_fbs(void) {
     for (int i = 0; i < 2; i++) {
         Fb3D* f = &g_fb[i];
-        GLuint t[5] = { f->color, f->attr, f->depth, f->post, f->ao }, b[3] = { f->fbo, f->post_fbo, f->ao_fbo };
-        p_glDeleteTextures(5, t); p_glDeleteFramebuffers(3, b);
+        GLuint t[6] = { f->color, f->attr, f->depth, f->post, f->ao, f->lamp }, b[3] = { f->fbo, f->post_fbo, f->ao_fbo };
+        p_glDeleteTextures(6, t); p_glDeleteFramebuffers(3, b);
     }
     p_glDeleteTextures(5, hd_tex); p_glDeleteFramebuffers(5, hd_fbo);
     p_glDeleteTextures(1, &final_tex); p_glDeleteFramebuffers(1, &final_fbo);
@@ -1388,6 +1432,7 @@ int gl_render_init(int scale) {
     g_scale = scale < 1 ? 1 : scale > max_scale() ? max_scale() : scale;
     prog_poly = program(VS_POLY, FS_POLY, 1);
     prog_post = program(VS_QUAD, FS_POST, 0);
+    prog_bit = program(VS_BIT, FS_BIT, 0);
     prog_ao = program(VS_QUAD, FS_AO, 0);
     prog_hdown = program(VS_QUAD, FS_HDOWN, 0); prog_hblur = program(VS_QUAD, FS_HBLUR, 0); prog_hd = program(VS_QUAD, FS_HD, 0);
     prog_comp = program(VS_QUAD, FS_COMP, 0);
@@ -1397,7 +1442,7 @@ int gl_render_init(int scale) {
     prog_ghost = program(VS_QUAD, FS_GHOST, 0);
     prog_ff = program(VS_QUAD, FS_FF, 0);
     prog_ovl = program(VS_QUAD, FS_OVL, 0);
-    if (!prog_poly || !prog_post || !prog_ao || !prog_hdown || !prog_hblur || !prog_hd || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
+    if (!prog_poly || !prog_post || !prog_ao || !prog_bit || !prog_hdown || !prog_hblur || !prog_hd || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
     p_glGenVertexArrays(1, &vao_poly); p_glBindVertexArray(vao_poly);
     p_glGenBuffers(1, &vbo_poly); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_poly);
     GLsizei stride = VTX_FLOATS * sizeof(float);
@@ -1408,6 +1453,9 @@ int gl_render_init(int scale) {
     p_glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, stride, (void*)(14 * sizeof(float)));
     for (int i = 0; i < 5; i++) p_glEnableVertexAttribArray((GLuint)i);
     static const float quad[12] = { 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1 };
+    p_glGenVertexArrays(1, &vao_bit); p_glBindVertexArray(vao_bit);
+    p_glGenBuffers(1, &vbo_bit); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bit);
+    for (int i = 0; i < 3; i++) { p_glEnableVertexAttribArray((GLuint)i); p_glVertexAttribPointer((GLuint)i, 4, GL_FLOAT, GL_FALSE, 48, (void*)(size_t)(16 * i)); }
     p_glGenVertexArrays(1, &vao_quad); p_glBindVertexArray(vao_quad);
     p_glGenBuffers(1, &vbo_quad); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_quad);
     p_glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
@@ -1643,6 +1691,177 @@ static float focus_of(const Frame3D* f) {
     if (n > 1e-3) { float w = (float)(n / s); at = at > 0 && w < at * 3 && w > at / 3 ? at + (w - at) * 0.12f : w; }
     return at;
 }
+/* ---------------------------------------------------------------- lamps, clouds, things in the air
+ * All of it stays where it is in the world while the camera moves: the world's space is the camera's undone (turned and
+ * moved, not stretched: lengths are the eye's). */
+typedef struct {
+    int ok; float unit;                     /* the camera is known; about the height of the picture where the hero is, steady */
+    float eye[12], back[9], mid[3];         /* the world to the eye; the picture's space to the world (after mid); the hero, in the world */
+    float off[3];
+} World;
+static void world_view(const World* o, const View* v, const float* w, float out[3]) {
+    float e[3]; for (int k = 0; k < 3; k++) e[k] = w[0] * o->eye[k] + w[1] * o->eye[3 + k] + w[2] * o->eye[6 + k] + o->eye[9 + k];
+    view_point(v, e, 1, out);
+}
+static void view_world(const World* o, const float* p, float out[3]) {
+    for (int i = 0; i < 3; i++) out[i] = o->back[3 * i] * (p[0] - o->off[0]) + o->back[3 * i + 1] * (p[1] - o->off[1]) + o->back[3 * i + 2] * (p[2] - o->off[2]);
+}
+static World world_of(const Frame3D* f, const View* v, float focus, int fresh) {
+    World o; memset(&o, 0, sizeof o); static float unit; static int odd;
+    float h = 2 * v->xy[1] * focus;
+    if (!(focus > 0)) return o;
+    if (fresh || !(unit > 0)) { unit = h; odd = 0; }
+    else if (h > unit * 1.7f || h < unit / 1.7f) { if (++odd > 45) { unit = h; odd = 0; } } else odd = 0;
+    o.unit = unit;
+    if (!smooth_camera(f->sm_bank, o.eye)) return o;
+    float a[9], zero[3] = { 0, 0, 0 };                         /* columns: the world's axes in the picture's space */
+    world_view(&o, v, zero, o.off);
+    for (int i = 0; i < 3; i++) { float x[3]; view_point(v, o.eye + 3 * i, 0, x); for (int k = 0; k < 3; k++) a[3 * k + i] = x[k]; }
+    float d = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6]);
+    if (!(fabsf(d) > 1e-6f)) return o;
+    o.back[0] = (a[4] * a[8] - a[5] * a[7]) / d; o.back[1] = (a[2] * a[7] - a[1] * a[8]) / d; o.back[2] = (a[1] * a[5] - a[2] * a[4]) / d;
+    o.back[3] = (a[5] * a[6] - a[3] * a[8]) / d; o.back[4] = (a[0] * a[8] - a[2] * a[6]) / d; o.back[5] = (a[2] * a[3] - a[0] * a[5]) / d;
+    o.back[6] = (a[3] * a[7] - a[4] * a[6]) / d; o.back[7] = (a[1] * a[6] - a[0] * a[7]) / d; o.back[8] = (a[0] * a[4] - a[1] * a[3]) / d;
+    float me[3] = { 0, -0.12f * v->xy[1] * focus, focus };
+    view_world(&o, me, o.mid);
+    o.ok = 1;
+    return o;
+}
+
+#define MAX_LAMPS 8
+typedef struct { float at[3], size, col[3], w, phase; int flame, seen; } Lamp;     /* at: in the world */
+static Lamp g_lamp[48]; static int g_nlamp;
+static void lamp_seen(const float* at, float size, const float* col, int flame, float unit) {
+    int best = -1; float near = 0.10f * unit + size;
+    for (int i = 0; i < g_nlamp; i++) { float a = g_lamp[i].at[0] - at[0], b = g_lamp[i].at[1] - at[1], c = g_lamp[i].at[2] - at[2], d = sqrtf(a * a + b * b + c * c); if (d < near) { near = d; best = i; } }
+    if (best < 0) {
+        if (g_nlamp >= 48) return;
+        best = g_nlamp++; memset(&g_lamp[best], 0, sizeof g_lamp[best]); memcpy(g_lamp[best].at, at, 12); g_lamp[best].size = size; g_lamp[best].phase = (float)(best * 37 % 17);
+    }
+    Lamp* l = &g_lamp[best];
+    if (l->seen) return;
+    for (int k = 0; k < 3; k++) { l->at[k] += (at[k] - l->at[k]) * 0.3f; l->col[k] = col[k]; }
+    l->size += (size - l->size) * 0.1f; l->flame = flame; l->seen = 1;
+}
+/* The flames and lamps of the place, kept from picture to picture so they come and go softly; the ones nearest the hero into p, c. */
+static int lamps_now(const Frame3D* f, const View* v, const World* o, int fresh, const Place* place, float p[MAX_LAMPS][4], float c[MAX_LAMPS][4]) {
+    if (fresh) g_nlamp = 0;
+    if (!o->ok || !g_hd2d_lamps) { g_nlamp = 0; return 0; }
+    SmLamp sl[48]; int n = smooth_lamps(f->sm_bank, sl, 48, o->unit * 0.16f);
+    for (int i = 0; i < g_nlamp; i++) g_lamp[i].seen = 0;
+    for (int i = 0; i < n; i++) { float a[3], w[3]; view_point(v, sl[i].c, 1, a); view_world(o, a, w); lamp_seen(w, sl[i].size, sl[i].col, sl[i].flame, o->unit); }
+    int dusk = place->time == TOD_NIGHT || place->time == TOD_EVENING;
+    if (!place->inside && dusk) {                               /* lit windows, from the street */
+        SmWindow sw[16]; float me[3]; int m = smooth_windows(f->sm_bank, sw, 16, me, fresh);
+        for (int i = 0; i < m; i++) {
+            if (sw[i].col[0] - sw[i].col[2] < 0.12f || sw[i].w < 0.3f) continue;
+            float a[3], h[3], q[3], g[3], w[3], l, size; view_point(v, sw[i].c, 1, a); view_point(v, sw[i].h, 0, h); view_point(v, sw[i].v, 0, q);
+            g[0] = h[1] * q[2] - h[2] * q[1]; g[1] = h[2] * q[0] - h[0] * q[2]; g[2] = h[0] * q[1] - h[1] * q[0];
+            l = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]); size = sqrtf(l);
+            if (!(l > 0) || size > o->unit * 0.16f) continue;
+            float s = g[0] * a[0] + g[1] * a[1] + g[2] * a[2] > 0 ? -1 : 1;   /* out, to the side that is seen */
+            for (int k = 0; k < 3; k++) a[k] += g[k] * s / l * size * 1.5f;
+            float col[3] = { 1, 0.70f, 0.36f };
+            view_world(o, a, w); lamp_seen(w, size, col, 0, o->unit);
+        }
+    }
+    for (int i = 0; i < g_nlamp; i++) { Lamp* l = &g_lamp[i]; l->w += ((l->seen ? 1.0f : 0.0f) - l->w) * 0.12f; if (!l->seen && l->w < 0.03f) { g_lamp[i--] = g_lamp[--g_nlamp]; } }
+    float by = place->inside ? place->timeless || place->time == TOD_NIGHT ? 1.0f : 0.75f : place->time == TOD_NIGHT ? 1.0f : place->time == TOD_EVENING ? 0.6f : place->time == TOD_MORNING ? 0.25f : 0.10f;
+    int used[48] = { 0 }, no = 0; float t = (float)(g_frame % 360000) / 60.0f;
+    for (; no < MAX_LAMPS; no++) {
+        int best = -1; float score = 0;
+        for (int i = 0; i < g_nlamp; i++) if (!used[i]) {
+            float d[3] = { g_lamp[i].at[0] - o->mid[0], g_lamp[i].at[1] - o->mid[1], g_lamp[i].at[2] - o->mid[2] }, q = g_lamp[i].w / (1 + (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / (o->unit * o->unit));
+            if (q > score) { score = q; best = i; }
+        }
+        if (best < 0) break;
+        used[best] = 1;
+        const Lamp* l = &g_lamp[best]; float a[3], u = t + l->phase * 3.1f;
+        float flick = l->flame ? 0.86f + 0.08f * sinf(u * 11.0f) + 0.06f * sinf(u * 17.3f + 1.3f) + 0.05f * sinf(u * 5.1f + 0.7f) : 0.98f + 0.02f * sinf(u * 2.0f);
+        world_view(o, v, l->at, a);
+        for (int k = 0; k < 3; k++) { p[no][k] = a[k]; c[no][k] = l->col[k] * l->w * by * flick * (l->flame ? 1.15f : 0.55f); }
+        p[no][3] = fminf(fmaxf(l->size * (l->flame ? 11 : 7), o->unit * 0.20f), o->unit * 0.50f);
+        c[no][3] = no < 2;
+    }
+    return no;
+}
+
+/* ---- the air. Each mote's place follows from its number and the time, wrapped round the hero, so there is always the same
+ * number about, none has to be made or kept, and they stay put as the camera moves. */
+typedef struct { float at[4], uv[4], col[4]; } BitVtx;
+#define MAX_BITS 700
+static BitVtx g_bit[MAX_BITS * 6]; static int g_nbit;
+static float rnd(int i, int k) { uint32_t h = (uint32_t)i * 2654435761u ^ (uint32_t)k * 0x9E3779B9u; h ^= h >> 15; h *= 0x85EBCA6Bu; h ^= h >> 13; return (float)(h & 0xFFFFFF) / 16777216.0f; }
+static void bit_view(const View* v, const float* a, float size, float turn, float flat, int leaf, float soft, const float* col, float alpha) {
+    if (g_nbit >= MAX_BITS || !(a[2] > size) || !(alpha > 0.004f)) return;
+    float cx = a[0] / (v->xy[0] * a[2]), cy = a[1] / (v->xy[1] * a[2]), sx = size / (v->xy[0] * a[2]), sy = size / (v->xy[1] * a[2]);
+    if (fabsf(cx) > 1 + sx || fabsf(cy) > 1 + sy) return;
+    static const float Q[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+    float cs = cosf(turn), sn = sinf(turn);
+    for (int k = 0; k < 6; k++) {
+        BitVtx* q = &g_bit[g_nbit * 6 + k]; float x = Q[k][0], y = Q[k][1] * flat;
+        *q = (BitVtx){ { cx + (x * cs - y * sn) * sx, cy + (x * sn + y * cs) * sy, 0, a[2] }, { Q[k][0], Q[k][1], (float)leaf, soft }, { col[0], col[1], col[2], alpha } };
+    }
+    g_nbit++;
+}
+static float near_edge(float x) { x = 1 - fabsf(x); return x <= 0 ? 0 : x >= 0.25f ? 1 : x * 4; }
+static void air_now(const View* v, const World* o, const Place* place, const Light* li, int nwin, float wc[][4], float wh[][3], float wv[][3], float wn[][3], float wb[][3]) {
+    g_nbit = 0;
+    if (!o->ok) return;
+    float t = (float)(g_frame % 360000) / 60.0f, U = o->unit;
+    int night = place->time == TOD_NIGHT, inside = place->inside;
+    if (g_hd2d_lamps) for (int i = 0; i < g_nlamp; i++) {       /* the shine round a flame, and its embers */
+        const Lamp* l = &g_lamp[i]; float a[3], by = inside || night ? 1.0f : place->time == TOD_EVENING ? 0.6f : 0.25f, col[3] = { l->col[0], l->col[1], l->col[2] };
+        world_view(o, v, l->at, a);
+        float s = l->size * (l->flame ? 4.5f : 3.0f);
+        a[2] -= l->size * 0.5f; bit_view(v, a, s, 0, 1, 0, s, col, (l->flame ? 0.30f : 0.16f) * l->w * by); a[2] += l->size * 0.5f;
+        if (!l->flame || !g_hd2d_motes) continue;
+        for (int k = 0; k < 7; k++) {
+            float life = 1.6f + rnd(k, 1), q = t / life + rnd(k + i * 7, 2), age = q - floorf(q); int n = (int)floorf(q) * 7 + k;
+            float w[3] = { l->at[0] + ((rnd(n, 3) - 0.5f) * 1.2f + sinf(t * 2 + (float)k) * 0.5f * age) * l->size, l->at[1] + (0.2f + age * 5.0f) * l->size, l->at[2] + (rnd(n, 4) - 0.5f) * 1.2f * l->size };
+            float c[3] = { 1, 0.62f - 0.3f * age, 0.20f - 0.12f * age };
+            world_view(o, v, w, a); bit_view(v, a, U * 0.0045f, 0, 1, 0, l->size, c, (1 - age) * fminf(1, age * 8) * l->w * 0.95f);
+        }
+    }
+    if (!g_hd2d_motes || place->battle) return;
+    int kinds = inside ? 1 : night ? 2 : 3;
+    int count = kinds == 1 ? 260 : kinds == 2 ? 46 : 120;
+    float box[3] = { U * 1.7f, U * (kinds == 2 ? 0.30f : 0.75f), U * 1.5f }, mid[3] = { o->mid[0], o->mid[1] + (kinds == 2 ? 0.17f : 0.28f) * U, o->mid[2] };
+    for (int i = 0; i < count; i++) {
+        int leaf = kinds == 3 && i < 16; float drift[3], w[3], fade = 1, a[3], wob = t * (0.3f + 0.4f * rnd(i, 7)) + 6.283f * rnd(i, 8);
+        if (kinds == 2) { drift[0] = drift[1] = drift[2] = 0; }
+        else if (leaf) { drift[0] = 0.10f * t; drift[1] = -0.055f * t * (0.7f + 0.6f * rnd(i, 5)); drift[2] = 0.03f * t; }
+        else { float sp = kinds == 1 ? 0.008f : 0.030f; drift[0] = sp * t * (0.6f + rnd(i, 4)); drift[1] = (kinds == 1 ? -0.006f : 0.004f) * t * (0.5f + rnd(i, 5)); drift[2] = sp * 0.4f * t; }
+        float sway = kinds == 2 ? 0.055f : leaf ? 0.05f : 0.012f;
+        for (int k = 0; k < 3; k++) {
+            float q = rnd(i, k) + drift[k] * U / box[k] - mid[k] / box[k] + 0.5f; q -= floorf(q); q -= 0.5f;
+            w[k] = mid[k] + box[k] * q + U * sway * sinf(wob * (k == 1 ? 1.3f : 1.0f) * (kinds == 2 ? 2.2f : 1.0f) + (float)k * 2.1f);
+            fade *= near_edge(q * 2);
+        }
+        world_view(o, v, w, a);
+        if (kinds == 1) {                                       /* dust: hardly there, until a window's beam catches it */
+            float lit = 0;
+            for (int j = 0; j < nwin; j++) {
+                float d[3], bn = 0, dn = 0, hh = 0, vv = 0, qh = 0, qv = 0;
+                for (int k = 0; k < 3; k++) { d[k] = a[k] - wc[j][k]; bn += wb[j][k] * wn[j][k]; dn += d[k] * wn[j][k]; hh += wh[j][k] * wh[j][k]; vv += wv[j][k] * wv[j][k]; }
+                float s = dn / bn; if (s <= 0) continue;
+                for (int k = 0; k < 3; k++) { float q = d[k] - wb[j][k] * s; qh += q * wh[j][k]; qv += q * wv[j][k]; }
+                if (fabsf(qh) < hh * 1.05f && fabsf(qv) < vv * 1.05f) lit = fmaxf(lit, wc[j][3]);
+            }
+            bit_view(v, a, U * (0.0032f + 0.003f * rnd(i, 6)), 0, 1, 0, U * 0.02f, li->beam, fade * (0.05f + 0.75f * lit) * (0.6f + 0.4f * sinf(wob * 3)));
+        } else if (kinds == 2) {
+            float on = sinf(wob * 2.6f); on = on > 0 ? on * on : 0; float c[3] = { 0.78f, 1.0f, 0.36f };
+            bit_view(v, a, U * 0.024f, 0, 1, 0, U * 0.03f, c, fade * on * 0.30f); bit_view(v, a, U * 0.0062f, 0, 1, 0, U * 0.02f, c, fade * on);
+        } else if (leaf) {
+            static const float C[4][3] = { { 0.42f, 0.62f, 0.20f }, { 0.60f, 0.68f, 0.24f }, { 0.80f, 0.56f, 0.20f }, { 0.52f, 0.70f, 0.28f } };
+            bit_view(v, a, U * 0.0105f, wob * 1.4f, 0.55f + 0.4f * sinf(wob * 2.3f), 1, U * 0.01f, C[i & 3], fade * 0.9f);
+        } else {
+            float c[3] = { 1.0f, 0.97f, 0.84f };
+            if (place->time == TOD_EVENING) { c[1] = 0.80f; c[2] = 0.52f; }
+            bit_view(v, a, U * (0.004f + 0.004f * rnd(i, 6)), 0, 1, 0, U * 0.02f, c, fade * (0.22f + 0.25f * sinf(wob * 2)));
+        }
+    }
+}
 static void full_pass(GLuint prog, GLuint fbo, int w, int h) {
     p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     p_glViewport(0, 0, w, h);
@@ -1705,14 +1924,28 @@ static void gl_render_(const Frame3D* f) {
             if (q[0] * b[0] + q[1] * b[1] + q[2] * b[2] > 0.2f) nwin++;
         }
     }
+    float lp[MAX_LAMPS][4], lc[MAX_LAMPS][4]; int nl = 0; World wo; memset(&wo, 0, sizeof wo);
+    static Light lit;
+    if (hd) {
+        smooth_texel = gpu3d_texel; smooth_window_name = place_window_texture; smooth_fire_name = place_fire_texture;
+        wo = world_of(f, &vw, focus, fresh);
+        nl = lamps_now(f, &vw, &wo, fresh, place, lp, lc);
+        /* where there is fire to see by, the dark is darker */
+        static float fires; float most = 0;
+        for (int i = 0; i < nl; i++) most = fmaxf(most, lc[i][0]);
+        fires += (fminf(most, 1) - fires) * (fresh ? 1 : 0.05f);
+        lit = *li; li = &lit;
+        if (place->inside) for (int k = 0; k < 3; k++) lit.shade[k] *= 1 - fires * (place->timeless ? 0.34f : 0.16f);
+        air_now(&vw, &wo, place, li, nwin, wc, wh, wv, wn, wb);
+    }
     {   /* the log: what the settings have to work with */
         static int said = 0; static uint64_t next = 0; static int was = -1;
-        int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5 | place->inside << 7 | place->time << 8 | nwin << 10;
-        if (said < 80 && f->n > 60 && (now != was || g_frameno >= next)) {
+        int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5 | place->inside << 7 | place->time << 8 | nwin << 10 | nl << 14 | wo.ok << 18 | g_hd2d_lamps << 19 | g_hd2d_motes << 20 | g_hd2d_clouds << 21;
+        if (said < 120 && f->n > 60 && (now != was || g_frameno >= next)) {
             int st[6]; smooth_stats(f->sm_bank, st);
-            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, windows %d\n",
+            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, windows %d, lamps %d, motes %d, camera %d, unit %.2f\n",
                     now, g_scale, f->n, st[0], st[1], st[2], st[3], st[4], st[5], persp, f->wbuf ? "w" : "z", focus, sun[0], sun[1], sun[2],
-                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", nwin);
+                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", nwin, nl, g_nbit, wo.ok, wo.unit);
             said++; was = now; next = g_frameno + 1800;
         }
     }
@@ -1941,6 +2174,7 @@ static void gl_render_(const Frame3D* f) {
 
     if (shade) {                                                 /* scenery shading, from the depth */
         p_glBindFramebuffer(GL_FRAMEBUFFER, fb->ao_fbo);
+        p_glColorMaski(1, 1, 1, 1, 1);                          /* (the see-through polygons left only the fog's part on) */
         p_glViewport(0, 0, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2);
         p_glUseProgram(prog_ao);
         p_glBindSampler(0, 0); p_glBindSampler(1, 0);
@@ -1954,6 +2188,18 @@ static void gl_render_(const Frame3D* f) {
         p_glUniform2f(p_glGetUniformLocation(prog_ao, "u_xy"), xy[0], xy[1]);
         p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_sun"), sun[0], sun[1], sun[2], hd ? 1.0f : 0.0f);
         p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_rim"), li->edge);
+        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_nl"), nl);
+        if (nl) { p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_lp"), nl, lp[0]); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_lc"), nl, lc[0]); }
+        {   /* the clouds' shadows: patches a bit bigger than the picture is high, drifting; weaker under the moon */
+            float cx[4] = { 0 }, cz[4] = { 0 }, how[4] = { 0 };
+            if (hd && wo.ok && g_hd2d_clouds && !place->inside) {
+                float k = 1 / (wo.unit * 0.85f), t = (float)(g_frame % 3600000) / 60.0f;
+                for (int i = 0; i < 3; i++) { cx[i] = (wo.back[i] - wo.back[3 + i] * 0.5f) * k; cz[i] = (wo.back[6 + i] + wo.back[3 + i] * 0.3f) * k; }   /* (a hill's or a roof's: along the light's way) */
+                for (int i = 0; i < 3; i++) { cx[3] -= cx[i] * wo.off[i]; cz[3] -= cz[i] * wo.off[i]; }
+                how[0] = place->time == TOD_NIGHT ? 0.55f : 0.80f; how[1] = fmodf(t * 0.035f, 1000); how[2] = fmodf(t * 0.014f, 1000);
+            }
+            p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_cx"), 1, cx); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_cz"), 1, cz); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_cloud"), 1, how);
+        }
         p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_inside"), hd && place->inside);
         p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_nwin"), nwin);
         if (nwin) {
@@ -1977,6 +2223,9 @@ static void gl_render_(const Frame3D* f) {
     p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, fb->depth);
     p_glActiveTexture(GL_TEXTURE3); p_glBindTexture(GL_TEXTURE_2D, fb->ao); p_glBindSampler(3, 0);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_ao"), 3);
+    p_glActiveTexture(GL_TEXTURE4); p_glBindTexture(GL_TEXTURE_2D, fb->lamp); p_glBindSampler(4, 0);
+    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_lamps"), 4);
+    p_glUniform1f(p_glGetUniformLocation(prog_post, "u_lampk"), place->inside ? 1.5f : 0.95f);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_shade"), shade);
     p_glUniform1f(p_glGetUniformLocation(prog_post, "u_hd"), hd == 2 ? 1.0f : hd ? 0.55f : 0.0f);
     p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_cshade"), 1, li->shade); p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_clit"), 1, li->lit);
@@ -2012,6 +2261,18 @@ static void gl_render_(const Frame3D* f) {
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     if (hd) {                                                    /* the HD-2D look: glow, the miniature blur, colours */
         int qw = (g_fb3_w + 3) / 4, qh = (g_fb_h + 3) / 4;
+        if (g_nbit) {                                           /* what is in the air, before the glow */
+            p_glUseProgram(prog_bit);
+            bind_at(prog_bit, "u_attr", 0, fb->attr); bind_at(prog_bit, "u_depth", 1, fb->depth);
+            p_glUniform1i(p_glGetUniformLocation(prog_bit, "u_wbuf"), f->wbuf);
+            p_glUniform2f(p_glGetUniformLocation(prog_bit, "u_zw"), zw[0], zw[1]);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, hd_fbo[0]); p_glViewport(0, 0, g_fb3_w, g_fb_h);
+            p_glBindVertexArray(vao_bit); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bit);
+            p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(BitVtx) * 6 * (size_t)g_nbit), g_bit, GL_STREAM_DRAW);
+            p_glEnablei(GL_BLEND, 0); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            p_glDrawArrays(GL_TRIANGLES, 0, g_nbit * 6);
+            p_glDisablei(GL_BLEND, 0);
+        }
         for (int g = 0; g < 2; g++) {                           /* 0: the blurred picture (hd_tex[1]), 1: what glows (hd_tex[3]) */
             p_glUseProgram(prog_hdown);
             bind_at(prog_hdown, "u_src", 0, hd_tex[0]); bind_at(prog_hdown, "u_attr", 1, fb->attr);
