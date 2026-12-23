@@ -892,6 +892,10 @@ static void settings_load(void) {
         else if (!strcmp(key, "hd2d_look")) { g_hd2d = atoi(val); if (g_hd2d < 0 || g_hd2d > 2) g_hd2d = 0; }
         else if (!strcmp(key, "hd2d_lamps")) g_hd2d_lamps = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_air")) g_hd2d_motes = atoi(val) != 0;
+        else if (!strcmp(key, "hd2d_water")) g_hd2d_water = atoi(val) != 0;
+        else if (!strcmp(key, "hd2d_mist")) g_hd2d_mist = atoi(val) != 0;
+        else if (!strcmp(key, "hd2d_battle")) g_hd2d_battle = atoi(val) != 0;
+        else if (!strcmp(key, "see_through")) g_see_through = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_clouds")) g_hd2d_clouds = atoi(val) != 0;
         else if (!strcmp(key, "free_camera")) g_freecam = atoi(val) != 0;
         else if (!strcmp(key, "free_camera_flip")) g_freecam_flip = atoi(val) != 0;
@@ -982,6 +986,7 @@ static void settings_save(void) {
     fprintf(f, "# enhanced above 1x: shadows, glows and light with soft edges as a smooth gradient: 0 or 1\n");
     fprintf(f, "smooth_models = %d\n", g_smooth_models != 0);
     fprintf(f, "hd2d_look = %d\n", g_hd2d);
+    fprintf(f, "hd2d_water = %d\nhd2d_mist = %d\nhd2d_battle = %d\nsee_through = %d\n", g_hd2d_water != 0, g_hd2d_mist != 0, g_hd2d_battle != 0, g_see_through != 0);
     fprintf(f, "free_camera = %d\nfree_camera_flip = %d\n", g_freecam != 0, g_freecam_flip != 0);
     fprintf(f, "hd2d_blur = %d\n", g_hd2d_blur != 0);
     fprintf(f, "hd2d_lamps = %d\nhd2d_air = %d\nhd2d_clouds = %d\n", g_hd2d_lamps != 0, g_hd2d_motes != 0, g_hd2d_clouds != 0);
@@ -1763,7 +1768,7 @@ static void report_window_shot(int w, int h) {
  * is on screen, nothing personal (no names, addresses or Wi-Fi ID). */
 static void settings_save(void);
 static void report_display(const char* dir) {
-    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "free_camera", "free_camera_flip", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
+    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "free_camera", "free_camera_flip", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "hd2d_water", "hd2d_mist", "hd2d_battle", "see_through", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
         "single_screen", "small_screen_corner", "small_screen_size", "small_screen_hidden", "small_screen_opacity", "swap_screens",
         "second_window", "second_window_fullscreen", "walk_any_direction", "fullscreen", "dslite_filter", "lcd_colors", "pixel_grid",
         "motion_blur", "backlight", "screen_gap", "console", "integer_scaling", "actual_size" };
@@ -2701,6 +2706,9 @@ static void menu_sync(void) {
     for (int i = 0; i < 3; i++) { menu_check(MI_HD2D0 + i, g_hd2d == i); menu_enable(MI_HD2D0 + i, g_gl && !g_classic); }
     for (int i = 0; i < 3; i++) { menu_check(MI_PLACE0 + i, place_override() == i); menu_enable(MI_PLACE0 + i, g_gl && !g_classic && g_hd2d); }
     menu_check(MI_HD2D_LAMPS, g_hd2d_lamps != 0); menu_check(MI_HD2D_MOTES, g_hd2d_motes != 0); menu_check(MI_HD2D_CLOUDS, g_hd2d_clouds != 0);
+    menu_check(MI_HD2D_WATER, g_hd2d_water != 0); menu_check(MI_HD2D_MIST, g_hd2d_mist != 0); menu_check(MI_HD2D_BATTLE, g_hd2d_battle != 0);
+    for (int i = MI_HD2D_WATER; i <= MI_HD2D_BATTLE; i++) menu_enable(i, g_gl && !g_classic && g_hd2d);
+    menu_check(MI_SEE_THROUGH, g_see_through != 0); menu_enable(MI_SEE_THROUGH, g_gl && !g_classic);
     for (int i = MI_HD2D_LAMPS; i <= MI_HD2D_CLOUDS; i++) menu_enable(i, g_gl && !g_classic && g_hd2d);
     menu_check(MI_HD2D_BLUR, g_hd2d_blur != 0); menu_enable(MI_HD2D_BLUR, g_gl && !g_classic && g_hd2d);
     menu_check(MI_SMOOTH_SCENERY, g_smooth_scenery != 0); menu_enable(MI_SMOOTH_SCENERY, g_gl && !g_classic);
@@ -5126,6 +5134,10 @@ static void do_action(int id) {
         break;
     case MI_HD2D_LAMPS: g_hd2d_lamps = !g_hd2d_lamps; notice("Lamp and fire light: %s", g_hd2d_lamps ? "on" : "off"); break;
     case MI_HD2D_MOTES: g_hd2d_motes = !g_hd2d_motes; notice("Dust, leaves, fireflies, embers: %s", g_hd2d_motes ? "on" : "off"); break;
+    case MI_HD2D_WATER: g_hd2d_water = !g_hd2d_water; notice("Water: %s", g_hd2d_water ? "on" : "off (as the DS draws it)"); break;
+    case MI_HD2D_MIST: g_hd2d_mist = !g_hd2d_mist; notice("Mist and light rays: %s", g_hd2d_mist ? "on" : "off"); break;
+    case MI_HD2D_BATTLE: g_hd2d_battle = !g_hd2d_battle; notice("Spells light up the battle: %s", g_hd2d_battle ? "on" : "off"); break;
+    case MI_SEE_THROUGH: g_see_through = !g_see_through; notice("See-through: %s", g_see_through ? "on" : "off"); break;
     case MI_HD2D_CLOUDS: g_hd2d_clouds = !g_hd2d_clouds; notice("Cloud shadows: %s", g_hd2d_clouds ? "on" : "off"); break;
     case MI_HD2D_BLUR:
         g_hd2d_blur = !g_hd2d_blur;

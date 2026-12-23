@@ -75,7 +75,8 @@ def models(scene=False):
     w(0xC8, n10((-.4, -.6, -.7))); w(0xCC, 0x7FFF)
     w(0xC0, (20 | 14 << 5 | 8 << 10) | (9 | 8 << 5 | 10 << 10) << 16); w(0xC4, 0)
     texels = "static const u16 TEXELS[] = {0x8000};\n"
-    if scene in ("town", "room", "cave"):
+    if scene in ("town", "room", "cave", "lake", "spell", "valley"):
+        real, scene = scene, "town" if scene in ("lake", "spell", "valley") else scene
         """A little town as the DS would draw it: textured, no light on it; a cel-shaded hero in the middle; a window's box over it."""
         rnd = random.Random(4)
         def tex(fn):
@@ -108,7 +109,13 @@ def models(scene=False):
             d = ((x - 31) ** 2 + (y - 16) ** 2) ** .5
             c = (6, 4, 3) if 13 < d < 15 else ((31, 26, 8) if y < 13 else (31, 25, 18)) if d <= 13 else (8, 11, 24) if y >= 29 and abs(x - 31) < 6 + (y - 29) * .3 else None
             return 0x8000 | c[0] | c[1] << 5 | c[2] << 10 if c else 0
-        pictures = [f(x, y) for f in (flame, villager) for y in range(64) for x in range(64)]
+        def ripples(x, y):
+            v = 3 * sin(x * .2 + 2 * sin(y * .1)) + 3 * sin(y * .3 + x * .1) + rnd.uniform(-1, 1)
+            return 0x8000 | int(6 + v * .5) | int(15 + v * .7) << 5 | int(24 + v * .8) << 10
+        def slates(x, y):
+            v = rnd.uniform(-1, 1) - (4 if y % 10 == 0 or (x + (y // 10 & 1) * 5) % 10 == 0 else 0)
+            return 0x8000 | int(9 + v) | int(13 + v) << 5 | int(24 + v) << 10
+        pictures = [f(x, y) for f in (flame, villager, ripples, slates) for y in range(64) for x in range(64)]
         if scene == "cave":
             def rock(x, y):
                 v = rnd.uniform(-2, 2) + 3 * sin(x * .4 + 2 * sin(y * .2)) * sin(y * .35)
@@ -182,23 +189,40 @@ def models(scene=False):
             use(n)
             for i in range(-7, 7):
                 for j in range(-7, 5):
+                    if real == "lake" and j >= 0 and i > 1 - j / 2: continue
                     if (i in (-1, 0) or j == -1) == (n == 3):
                         quad([(i, 0, j), (i + 1, 0, j), (i + 1, 0, j + 1), (i, 0, j + 1)], [(i / 2, j / 2), (i / 2 + .5, j / 2), (i / 2 + .5, j / 2 + .5), (i / 2, j / 2 + .5)])
         for x0, z0, x1, z1 in () if scene != "town" else ((-5.6, -5.4, -2.4, -2.6), (2.2, -5.8, 5.4, -3)):
             use(1); wall((x0, z1), (x1, z1), 0, 1.8); wall((x1, z1), (x1, z0), 0, 1.8); wall((x0, z0), (x0, z1), 0, 1.8)
             xm = (x0 + x1) / 2
             quad([(xm, 3.1, z1), (xm, 3.1, z1), (x1, 1.8, z1), (x0, 1.8, z1)], [(.8, 0), (.8, 0), (1.6, .6), (0, .6)])
-            use(2)
+            use(9 if real == "lake" and x0 < 0 else 2)
             for s, xe in ((-1, x0 - .3), (1, x1 + .3)):
                 quad([(xm, 3.15, z0 - .3), (xm, 3.15, z1 + .3), (xe, 1.6, z1 + .3), (xe, 1.6, z0 - .3)], [(0, 0), (1.6, 0), (1.6, 1.1), (0, 1.1)])
             use(None, (7, 5, 4)); quad([(xm - .35, 1.1, z1 + .02), (xm + .35, 1.1, z1 + .02), (xm + .35, 0, z1 + .02), (xm - .35, 0, z1 + .02)], [(0, 0)] * 4)
             use(None, (31, 29, 18))
             for xw in (x0 + .5, x1 - 1): quad([(xw, 1.3, z1 + .02), (xw + .5, 1.3, z1 + .02), (xw + .5, .8, z1 + .02), (xw, .8, z1 + .02)], [(0, 0)] * 4)
-        trees = () if scene != "town" else ((-3.6, .9), (3.4, 1.3), (5.6, -.8), (-6.2, -.4), (-1.7, -6.6), (1.4, -7), (6.6, 2.4))
+        if real == "lake":
+            w(0x104, 0); w(0xA4, 0x1A80C0 | 5 << 24); use(8)
+            for i in range(-2, 7):
+                for j in range(0, 5):
+                    quad([(i, -.12, j), (i + 1, -.12, j), (i + 1, -.12, j + 1), (i, -.12, j + 1)], [(i / 2, j / 2), (i / 2 + .5, j / 2), (i / 2 + .5, j / 2 + .5), (i / 2, j / 2 + .5)])
+            w(0x104, 0); w(0xA4, 0x1F80C0 | 3 << 24)
+        trees = ((-3.6, .9), (.25, 2.2), (5.6, -2.8), (-6.2, -.4), (-1.7, -6.6), (1.4, -7)) if real == "lake" else () if scene != "town" else ((-3.6, .9), (3.4, 1.3), (5.6, -.8), (-6.2, -.4), (-1.7, -6.6), (1.4, -7), (6.6, 2.4))
         use(5)
         for x, z in trees: spun(x, z, 6, ((.22, 1), (.26, 0)))
         use(4)
         for x, z in trees: spun(x, z, 7, ((0, 2.7), (.6, 2.3), (.85, 1.6), (.55, .95), (0, .8)))
+        if real == "valley":                                    # the same again and again, farther and farther
+            for k in range(1, 5):
+                d = 12 * k; w(0x104, 0); matrix(2, rot(.62, 0, (0, -.7 + d * .581, -11 - d * .814))); w(0xA4, 0x1F80C0 | 3 << 24); use(0)
+                for i in range(-7, 7, 2):
+                    for j in range(-7, 5, 3): quad([(i, 0, j), (i + 2, 0, j), (i + 2, 0, j + 3), (i, 0, j + 3)], [(0, 0), (1, 0), (1, 1.5), (0, 1.5)])
+                use(5)
+                for x, z in ((-5, 2), (-3, -4), (2.5, 1), (5.5, -3)): spun(x, z, 5, ((.22, 1), (.26, 0)))
+                use(4)
+                for x, z in ((-5, 2), (-3, -4), (2.5, 1), (5.5, -3)): spun(x, z, 6, ((0, 2.7), (.85, 1.8), (0, .8)))
+            w(0x104, 0); matrix(2, view); w(0xA4, 0x1F80C0 | 3 << 24)
         use(5)                                                  # a well
         if scene == "town": spun(1.9, -1.9, 8, ((.45, .5), (.45, 0))); torch(-1.4, .6); person(-3, -1.4)
         # the hero
@@ -209,9 +233,14 @@ def models(scene=False):
                 for i in range(n):
                     for a, r, y in ((i, r0, y0), (i + 1, r0, y0), (i + 1, r1, y1), (i, r1, y1)):
                         an = 2 * pi * a / n; w(0x84, n10((cos(an) * .9, .4 if y > .8 else 0, sin(an) * .9))); vtx((r * cos(an), y, .2 + r * sin(an)))
+        if real == "spell":                                     # a burst: see-through, in the colours of ice
+            w(0x104, 0)
+            for k, (r, c) in enumerate(((1.3, (10, 22, 31)), (.8, (20, 29, 31)))):
+                w(0xA4, 0x0E00C0 | (12 + k) << 24); use(None, c)
+                for i in range(8): a, b = 2 * pi * i / 8, 2 * pi * (i + 1) / 8; quad([(2.6 + r * cos(a), .9 + r * sin(a), .6), (2.6 + r * cos(b), .9 + r * sin(b), .6), (2.6, .9, .6), (2.6, .9, .6)], [(0, 0)] * 4)
         # the window's box: flat, see-through
         matrix(0, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]); matrix(2, rot(0, 0, (0, 0, 0)))
-        w(0xA4, 0x1800C0 | 20 << 24); use(None, (3, 4, 10)); quad([(-.9, -.6, .9), (.9, -.6, .9), (.9, -.95, .9), (-.9, -.95, .9)], [(0, 0)] * 4)
+        w(0xA4, 0x1808C0 | 20 << 24); use(None, (3, 4, 10)); quad([(-.9, -.6, .9), (.9, -.6, .9), (.9, -.95, .9), (-.9, -.95, .9)], [(0, 0)] * 4)
         w(0xA4, 0x1F00C0 | 21 << 24); use(None, (31, 31, 31))
         for i in range(14): quad([(-.8 + i * .1, -.7, .95), (-.74 + i * .1, -.7, .95), (-.74 + i * .1, -.76, .95), (-.8 + i * .1, -.76, .95)], [(0, 0)] * 4)
         w(0x104, 0)
@@ -285,7 +314,7 @@ def models(scene=False):
 
 def make_rom(path, high, overlay, naming=False, model=False):
     d = tempfile.mkdtemp(prefix="direct_")
-    open(f"{d}/models.h", "w").write(models("cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
+    open(f"{d}/models.h", "w").write(models("valley" if model == 8 else "spell" if model == 7 else "lake" if model == 6 else "cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
     h = ["-DHIGH"] if high else []
     sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), *(["-DMODELS"] if model else []), f"-I{d}", "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
@@ -314,7 +343,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 8 if "valley" in sys.argv[3:] else 7 if "spell" in sys.argv[3:] else 6 if "lake" in sys.argv[3:] else 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok

@@ -141,10 +141,13 @@ static const char* FS_POLY =
     "uniform sampler2D u_tex; uniform sampler2D u_texn; uniform int u_softa; uniform vec2 u_texsize;\n"
     "uniform int u_highlight; uniform int u_alphatest; uniform float u_aref; uniform int u_wbuf; uniform float u_edgew;\n"
     "uniform int u_part; uniform int u_scene;\n"
+    "uniform int u_cuts; uniform vec4 u_cut;\n"       /* see-through: this polygon may be cut away before the hero: his place, how far round it, his distance */
     "uniform int u_sharpa;\n"                    /* smooth textures: a texture whose texels are see-through or not (no alpha levels): cut at half */                       /* 0 every pixel; 1 only solid ones (alpha 31); 2 only see-through ones */
     "uniform vec3 u_toon[32];\n"
     "uniform int u_toonsoft; uniform vec3 u_toons[32];\n"   /* smooth shading: the toon table blurred, read between its entries */
     "void main() {\n"
+    "  if (u_cuts != 0 && 1.0 / gl_FragCoord.w < u_cut.w) { vec2 q = gl_FragCoord.xy - u_cut.xy; float r = length(vec2(q.x, q.y * 0.86)) / u_cut.z;\n"
+    "    ivec2 g = ivec2(gl_FragCoord.xy) & 3; if (r < 0.72 + 0.28 * (float((g.x * 5 + g.y * 9 + g.x * g.y * 2) & 15) + 0.5) / 16.0) discard; }\n"
     /* distance (in pixels) to each of the triangle's edges that is also an edge of
      * the DS polygon: pixels within one DS pixel of one are edge-marking candidates */
     "  vec3 bary = v_bary * SL_IN, gx = dFdx(bary), gy = dFdy(bary);\n"
@@ -188,7 +191,7 @@ static const char* FS_POLY =
     "  if ((u_part == 1 && a < 31) || (u_part == 2 && a >= 31)) discard;\n"
     "  float fa = a >= 31 ? 1.0 : float(a) / 31.0;\n"
     "  o_color = vec4(vec3(c) / 31.0, fa);\n"                  /* straight colour and alpha, like the DS's buffer */
-    "  o_attr = vec4(v_attr.z, v_attr.w, eflag, float(u_scene) * 0.2);\n"   /* alpha: over half: something is here; 1 scenery, 0.8 a cel-shaded model, 0.6 flat (FS_AO) */
+    "  o_attr = vec4(v_attr.z, v_attr.w, eflag, u_scene == 6 ? 0.94 : float(u_scene) * 0.2);\n"   /* alpha: over half: something is here; 1 scenery, 0.94 water, 0.8 a cel-shaded model, 0.6 flat (FS_AO) */
     "  gl_FragDepth = u_wbuf != 0 ? clamp((1.0 / gl_FragCoord.w) / 4096.0, 0.0, 1.0) : gl_FragCoord.z;\n"
     "}\n";
 
@@ -231,7 +234,7 @@ static const char* FS_POST =
     "      vec3 sun = mix(u_cshade, u_clit, lit);\n"
     "      float own = dot(c.rgb, vec3(0.299, 0.587, 0.114)); sun = mix(sun, max(sun, vec3(1.0)), smoothstep(0.78, 0.92, own));\n"   /* what is nearly white glows by itself: lit windows, lamps */
     "      c.rgb *= mix(vec3(1.0), sun, u_hd * me);\n"
-    "      if (at.a > 0.9) { ivec2 q = clamp(p + ivec2(u_how.z < 0.0 ? -1 : u_how.z > 0.0 ? 1 : 0, 1) * max(u_scale * 5 / 8, 1), ivec2(0), fs - 1);\n"
+    "      if (at.a > 0.97) { ivec2 q = clamp(p + ivec2(u_how.z < 0.0 ? -1 : u_how.z > 0.0 ? 1 : 0, 1) * max(u_scale * 5 / 8, 1), ivec2(0), fs - 1);\n"
     "        if (texelFetch(u_attr, q, 0).a > 0.9 && abs(texelFetch(u_depth, q, 0).r - d0) < slope * 2.0) {\n"
     "          vec3 l3 = vec3(0.299, 0.587, 0.114); float up = dot(texelFetch(u_color, p, 0).rgb - texelFetch(u_color, q, 0).rgb, l3);\n"
     "          c.rgb *= 1.0 + clamp(up * 1.3, -0.22, 0.22) * u_hd * u_how.y; } }\n"
@@ -313,6 +316,7 @@ static const char* FS_AO =
     "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
     "float soft(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
     "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
+    "uniform vec4 u_rx, u_rz, u_ry; uniform float u_rays;\n"      /* light in shafts: a place across the light's way (x, z: the same all along a ray of it), its height, how strong */
     "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (u_wbuf != 0) return d * 4096.0;\n"
     "  float k = d * 2.0 - 1.0 - u_zw.x; return u_zw.y / (abs(k) < 1e-7 ? -1e-7 : k); }\n"
     "vec3 at(ivec2 q, vec2 sz) { float w = dist(q); vec2 n = (vec2(q) + 0.5) / sz * 2.0 - 1.0; return vec3(n * u_xy * w, w); }\n"
@@ -352,6 +356,11 @@ static const char* FS_AO =
     "    o_lamp.rgb += u_lc[i].rgb * k;\n"
     "  }\n"
     "  o_lamp = vec4(min(o_lamp.rgb * 0.5, vec3(1.0)), 1.0);\n"
+    "  float shaft = 0.0;\n"
+    "  if (u_rays > 0.0) { for (int i = 0; i < 10; i++) {\n"
+    "      vec4 s = vec4(c * (0.45 + 0.55 * (float(i) + turn) / 10.0), 1.0); vec2 g2 = vec2(dot(u_rx, s), dot(u_rz, s)); float h = dot(u_ry, s);\n"
+    "      shaft += smoothstep(0.55, 0.74, soft(g2) * 0.72 + soft(g2 * 2.7 + 11.0) * 0.28) * (1.0 - smoothstep(0.30, 0.75, h)) * smoothstep(-0.25, 0.0, h); }\n"
+    "    shaft *= u_rays / 10.0; }\n"
     "  if (u_cloud.x > 0.0) {\n"
     "    vec2 g2 = vec2(dot(u_cx, vec4(c, 1.0)), dot(u_cz, vec4(c, 1.0))) + u_cloud.yz;\n"
     "    float m = soft(g2) * 0.62 + soft(g2 * 2.3 + 7.0) * 0.27 + soft(g2 * 5.1 + 3.0) * 0.11; o_color.g = 1.0 - u_cloud.x * smoothstep(0.50, 0.68, m);\n"
@@ -382,7 +391,7 @@ static const char* FS_AO =
     "    if (most < 0.03) return;\n"
     "  }\n"
     "  float face = dot(n, sun); if (u_inside == 0) { o_color.b = face * 0.5 + 0.5;\n"
-    "    float gl = 1.0 - abs(dot(n, normalize(c))); o_color.a = u_rim * gl * gl * gl * smoothstep(-0.2, 0.5, dot(n, vec3(sun.xy, 0.0))); }\n"
+    "    float gl = 1.0 - abs(dot(n, normalize(c))); o_color.a = min(shaft + u_rim * gl * gl * gl * smoothstep(-0.2, 0.5, dot(n, vec3(sun.xy, 0.0))), 1.0); }\n"
     "  if (face <= 0.02) return;\n"
     "  float len = R * 3.5; vec3 o = c + n * R * 0.06;\n"
     "  for (int i = 0; i < 16; i++) {\n"
@@ -394,6 +403,52 @@ static const char* FS_AO =
     "    if (gap > R * 0.05 && gap < len * 0.45) { o_color.g *= smoothstep(0.55, 1.0, t); break; }\n"
     "  }\n"
     "}\n";
+
+/* Water: the finished picture goes through once more, and where there is water it gets waves, what it mirrors (looked for along
+ * the reflected ray in the picture itself; past that, the sky), the light's glitter, the lamps' trails, and foam at its edges. */
+static const char* FS_WATER =
+    "#version 330 core\n"
+    "in vec2 v_uv; out vec4 o_color; uniform sampler2D u_src; uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform vec2 u_zw; uniform vec2 u_xy;\n"
+    "uniform vec4 u_wx, u_wz; uniform vec3 u_ax, u_ay, u_az;\n"   /* the world's x and z of a place (in units, and off by the drift), and its axes, as seen */
+    "uniform float u_time, u_unit, u_amount, u_px; uniform vec3 u_sky, u_shine, u_shinec; uniform int u_nl; uniform vec4 u_lp[8], u_lc[8];\n"
+    "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (d >= 0.99999) return 1e6; if (u_wbuf != 0) return d * 4096.0;\n"
+    "  float k = d * 2.0 - 1.0 - u_zw.x; return u_zw.y / (abs(k) < 1e-7 ? -1e-7 : k); }\n"
+    "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
+    "float soft(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
+    "float wave(vec2 g) { return soft(g * 13.0 + vec2(u_time * 0.9, u_time * 0.35)) * 0.55 + soft(g * 21.0 - vec2(u_time * 0.6, -u_time * 0.8)) * 0.30 + soft(g * 41.0 + vec2(-u_time * 1.3, u_time * 1.1)) * 0.15; }\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy), isz = textureSize(u_src, 0); vec2 sz = vec2(isz); vec4 c0 = texelFetch(u_src, p, 0); o_color = c0;\n"
+    "  float k = texelFetch(u_attr, p, 0).a; if (k < 0.92 || k > 0.96) return;\n"
+    "  float w = dist(p); if (w > 1e5 || !(w > 0.0)) return;\n"
+    "  vec3 c = vec3(((vec2(p) + 0.5) / sz * 2.0 - 1.0) * u_xy * w, w); vec4 c1 = vec4(c, 1.0); vec2 g = vec2(dot(u_wx, c1), dot(u_wz, c1));\n"
+    "  float calm = 1.0 / (1.0 + 0.55 * w / u_unit), e = 0.012, h0 = wave(g);\n"      /* far away the waves are finer than a pixel */
+    "  vec2 s = vec2(wave(g + vec2(e, 0.0)) - h0, wave(g + vec2(0.0, e)) - h0) / e;\n"
+    "  vec3 n = normalize(u_ay - (u_ax * s.x + u_az * s.y) * 0.055 * calm), v = normalize(c); if (dot(n, v) > 0.0) n = normalize(n - v * dot(n, v) * 1.02);\n"
+    /* a little of what lies under it, bent */
+    "  ivec2 b = clamp(p + ivec2(vec2(dot(n, vec3(1.0, 0.0, 0.0)) - dot(u_ay, vec3(1.0, 0.0, 0.0)), s.y * 0.05 * calm) * u_px * 5.0), ivec2(0), isz - 1);\n"
+    "  float kb = texelFetch(u_attr, b, 0).a; vec3 x = kb > 0.92 && kb < 0.96 ? texelFetch(u_src, b, 0).rgb : c0.rgb;\n"
+    "  x *= mix(vec3(0.80, 0.90, 0.97), vec3(1.12), smoothstep(0.35, 0.72, h0));\n"
+    "  vec3 r = reflect(v, normalize(mix(u_ay, n, 0.55))), r1 = reflect(v, n); float f = 0.20 + 0.75 * pow(1.0 - max(-dot(v, n), 0.0), 2.4);\n"
+    "  vec3 m = u_sky; float hit = 0.0, len = u_unit * 0.05;\n"
+    "  vec3 q = c + u_ay * u_unit * 0.006; float step0 = u_unit * 0.018;\n"
+    "  for (int i = 0; i < 26; i++) { q += r * step0 * 1.0; step0 *= 1.13; if (q.z <= 0.0) break;\n"
+    "    vec2 u = q.xy / (u_xy * q.z) * 0.5 + 0.5; if (u.x < 0.0 || u.y < 0.0 || u.x > 1.0 || u.y > 1.0) break;\n"
+    "    ivec2 t = min(ivec2(u * sz), isz - 1); float kt = texelFetch(u_attr, t, 0).a; if (kt < 0.7) continue; float gap = q.z - dist(t);\n"
+    "    if (gap > 0.0 && gap < step0 * 2.2 + u_unit * 0.02 && !(kt > 0.92 && kt < 0.96)) { vec2 ed = min(u, 1.0 - u); \n"
+    "      vec3 lo = q - r * step0 / 1.13, hi = q; for (int j = 0; j < 4; j++) { vec3 mi = (lo + hi) * 0.5; ivec2 tm = clamp(ivec2((mi.xy / (u_xy * mi.z) * 0.5 + 0.5) * sz), ivec2(0), isz - 1); if (mi.z > dist(tm)) { hi = mi; t = tm; } else lo = mi; }\n"
+    "      hit = smoothstep(0.0, 0.07, min(ed.x, ed.y)) * (1.0 - float(i) / 40.0); m = mix(u_sky, texelFetch(u_src, t, 0).rgb, hit); break; } }\n"
+    "  x = mix(x, m, clamp(f * (hit > 0.0 ? 1.25 : 0.85), 0.0, 0.85));\n"
+    /* glitter: only the waves that happen to face the right way; and each lamp's own trail */
+    "  float gl = pow(max(dot(r1, u_shine), 0.0), 26.0) * smoothstep(0.55, 0.80, soft(g * 58.0 + vec2(u_time * 2.1, -u_time * 1.6))) * smoothstep(0.42, 0.7, h0); x += u_shinec * gl * calm * 1.7;\n"
+    "  for (int i = 0; i < u_nl; i++) { vec3 d = u_lp[i].xyz - c; float far = length(d); x += u_lc[i].rgb * pow(max(dot(r1, d / far), 0.0), 34.0) * 0.55 / (1.0 + far * far / (u_unit * u_unit) * 3.0); }\n"
+    /* foam where it meets the land */
+    "  float land = 0.0, all = 0.0; float rad = u_px * u_unit / w * 0.55;\n"
+    "  for (int i = 0; i < 26; i++) { float a = float(i) * 2.39996; ivec2 t = clamp(p + ivec2(vec2(cos(a), sin(a)) * rad * sqrt((float(i) + 0.5) / 26.0)), ivec2(0), isz - 1);\n"
+    "    all += 1.0; if (texelFetch(u_attr, t, 0).a > 0.97 && abs(dist(t) - w) < u_unit * 0.09) land += 1.0; }\n"
+    "  land /= all; float lace = soft(g * 34.0 + vec2(u_time * 0.5, u_time * 0.3)), foam = smoothstep(0.02, 0.42, land) * smoothstep(0.30, 0.62, lace * 0.6 + land * 0.55 + 0.10 * sin(u_time * 1.6 + land * 9.0));\n"
+    "  x = mix(x, mix(u_sky, vec3(1.0), 0.55) * clamp(dot(u_shinec, vec3(0.34)), 0.45, 1.0), foam * 0.62);\n"
+    "  o_color = vec4(mix(c0.rgb, clamp(x, 0.0, 1.0), u_amount), c0.a); }\n";
 
 /* What floats in the air (motes, fireflies, leaves, embers) and the shine round a flame: small squares, soft where they meet
  * things, on the picture before its glow. kind (uv's third): 0 a soft dot, 1 a leaf. */
@@ -421,9 +476,9 @@ typedef struct {
 static const Light LIGHTS[5] = {
     /* night: the moon, from the right: silver on blue, soft shadows, pale colours; lamps and windows glow against it */
     { { 0.56f, 0.66f, 0.96f }, { 0.92f, 1.06f, 1.30f }, { 0.55f, 0.72f, 1.0f }, 0.55f, 0.85f, 0.30f, 0.65f, 0.75f, 0.55f, 0.80f, 1.05f, 0.95f, { 0.88f, 0.96f, 1.16f }, { 1.02f, 1.02f, 1.02f } },
-    { { 0.66f, 0.66f, 0.84f }, { 1.18f, 1.06f, 0.90f }, { 0, 0, 0 }, -0.70f, 0.60f, 0.42f, 1, 1.05f, 0, 1.02f, 0.65f, 0.55f, { 0.97f, 0.96f, 1.05f }, { 1.06f, 1.01f, 0.93f } },   /* morning */
-    { { 0.62f, 0.68f, 0.84f }, { 1.15f, 1.09f, 0.97f }, { 0, 0, 0 }, -0.50f, 0.80f, 0.42f, 1, 1, 0, 1.05f, 0.60f, 0.55f, { 0.95f, 0.97f, 1.06f }, { 1.05f, 1.01f, 0.94f } },   /* day */
-    { { 0.60f, 0.54f, 0.74f }, { 1.26f, 0.98f, 0.72f }, { 0, 0, 0 }, -0.85f, 0.48f, 0.42f, 1, 1.1f, 0, 1.08f, 0.80f, 0.70f, { 0.98f, 0.93f, 1.05f }, { 1.08f, 0.99f, 0.88f } },   /* evening: low, orange */
+    { { 0.66f, 0.66f, 0.84f }, { 1.18f, 1.06f, 0.90f }, { 1.0f, 0.82f, 0.54f }, -0.70f, 0.60f, 0.42f, 1, 1.05f, 0, 1.02f, 0.65f, 0.55f, { 0.97f, 0.96f, 1.05f }, { 1.06f, 1.01f, 0.93f } },   /* morning */
+    { { 0.62f, 0.68f, 0.84f }, { 1.15f, 1.09f, 0.97f }, { 1.0f, 0.95f, 0.80f }, -0.50f, 0.80f, 0.42f, 1, 1, 0, 1.05f, 0.60f, 0.55f, { 0.95f, 0.97f, 1.06f }, { 1.05f, 1.01f, 0.94f } },   /* day */
+    { { 0.60f, 0.54f, 0.74f }, { 1.26f, 0.98f, 0.72f }, { 1.0f, 0.62f, 0.34f }, -0.85f, 0.48f, 0.42f, 1, 1.1f, 0, 1.08f, 0.80f, 0.70f, { 0.98f, 0.93f, 1.05f }, { 1.08f, 0.99f, 0.88f } },   /* evening: low, orange */
     /* inside: no sun at all; the windows' light is set by the hour (light_now) */
     { { 0.74f, 0.74f, 0.82f }, { 1.22f, 1.14f, 0.98f }, { 1.0f, 0.92f, 0.72f }, 0, 1, 0, 1, 0.45f, 0, 1.0f, 0.85f, 0.75f, { 0.97f, 0.97f, 1.02f }, { 1.05f, 1.01f, 0.95f } },
 };
@@ -451,6 +506,10 @@ static const char* FS_HD =
     "in vec2 v_uv; out vec4 o_color;\n"
     "uniform sampler2D u_src; uniform sampler2D u_attr; uniform sampler2D u_depth; uniform sampler2D u_soft; uniform sampler2D u_glow;\n"
     "uniform int u_wbuf; uniform vec2 u_zw; uniform float u_focus; uniform float u_blur; uniform float u_amount;\n"
+    "uniform vec4 u_mist; uniform vec3 u_mistc; uniform vec2 u_xy; uniform vec4 u_wx, u_wy, u_wz; uniform float u_time;\n"   /* mist: far away, near the ground; the hero's distance */
+    "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
+    "float soft(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
     "uniform vec3 u_grade, u_tlow, u_thigh;\n"         /* grade: colours, glow, corners */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy); vec4 c = texelFetch(u_src, p, 0); float k = texelFetch(u_attr, p, 0).a;\n"
@@ -464,6 +523,12 @@ static const char* FS_HD =
     "  float coc = clamp(smoothstep(0.12, 0.62, off) + band * 0.45, 0.0, 1.0) * u_blur;\n"
     "  vec4 s = texture(u_soft, v_uv); vec3 x = c.rgb;\n"
     "  if (s.a > 0.05) x = mix(x, s.rgb / s.a, coc);\n"
+    "  if (u_mist.x + u_mist.y > 0.0 && w < 1e5) {\n"
+    "    float a = w / u_mist.z, m = u_mist.x * smoothstep(1.25, 4.5, a) * (1.0 - 0.75 * smoothstep(12.0, 30.0, a));\n"
+    "    if (u_mist.y > 0.0) { vec4 v = vec4((v_uv * 2.0 - 1.0) * u_xy * w, w, 1.0); vec2 g = vec2(dot(u_wx, v), dot(u_wz, v)); float h = dot(u_wy, v);\n"
+    "      float n = soft(g * 2.2 + vec2(u_time * 0.05, u_time * 0.02)) * 0.65 + soft(g * 5.3 - vec2(u_time * 0.07, 0.0)) * 0.35;\n"
+    "      m += u_mist.y * exp(-max(h + 0.05, 0.0) * 8.0) * smoothstep(0.30, 0.72, n) * smoothstep(0.85, 1.35, a); }\n"
+    "    x = mix(x, u_mistc, clamp(m, 0.0, 0.7)); }\n"
     "  vec3 y = x + texture(u_glow, v_uv).rgb * u_grade.y * (1.0 - x * 0.6);\n"
     "  float l = dot(y, vec3(0.299, 0.587, 0.114)); y = mix(vec3(l), y, u_grade.x);\n"
     "  y = clamp(y, 0.0, 1.0); y = mix(y, y * y * (3.0 - 2.0 * y), 0.35);\n"
@@ -976,7 +1041,7 @@ static GLuint log_tex; static int log_w, log_h;                 /* the battle lo
 static GLuint ghost_tex[2], ghost_fbo[2]; static int ghost_cur = -1, ghost_w, ghost_h;
 static GLuint bd_tex[GL_MAX_BACKDROPS];                     /* the main menu's art, one per time of day */
 static GLuint skin_tex; static int skin_w, skin_h;          /* console photo (View > Console colour) */
-static GLuint vao_poly, vbo_poly, vao_quad, vbo_quad, vao_bit, vbo_bit, prog_bit;
+static GLuint vao_poly, vbo_poly, vao_quad, vbo_quad, vao_bit, vbo_bit, prog_bit, prog_water;
 static GLuint samplers[18];                                   /* [s_mode * 3 + t_mode]: clamp, repeat, mirror; +9: filtered (HD text textures) */
 /* ...always smooth: above 1x, textures with alpha levels (A3I5, A5I3: shadows,
  * glows, light) are drawn filtered, so their soft edges stay a gradient; at
@@ -994,10 +1059,17 @@ typedef struct {
     int valid;
 } Fb3D;
 static Fb3D g_fb[2];
-static GLuint hd_tex[5], hd_fbo[5];                          /* the HD-2D look: the picture before it; at a quarter: blurred (2), glow (2) */
+static GLuint hd_tex[6], hd_fbo[6];                          /* the HD-2D look: the picture before it; at a quarter: blurred (2), glow (2); the picture with its water */
 int g_hd2d =
 #ifdef DQIX_MOBILE
     2;
+#else
+    0;
+#endif
+int g_hd2d_water = 1, g_hd2d_mist = 1, g_hd2d_battle = 1;            /* its water, its mist and light in shafts, its light from spells */
+int g_see_through =                                            /* what hides the hero is cut away before him */
+#ifdef DQIX_MOBILE
+    1;
 #else
     0;
 #endif
@@ -1394,8 +1466,9 @@ static void make_fbs(void) {
         p_glDrawBuffers(2, bufs);
         f->valid = 0;
     }
-    for (int i = 0; i < 5; i++) {
-        hd_tex[i] = new_tex(GL_RGBA8, i ? (g_fb3_w + 3) / 4 : g_fb3_w, i ? (g_fb_h + 3) / 4 : g_fb_h, GL_RGBA, GL_UNSIGNED_BYTE, i ? GL_LINEAR : GL_NEAREST);
+    for (int i = 0; i < 6; i++) {
+        int q = i >= 1 && i <= 4;
+        hd_tex[i] = new_tex(GL_RGBA8, q ? (g_fb3_w + 3) / 4 : g_fb3_w, q ? (g_fb_h + 3) / 4 : g_fb_h, GL_RGBA, GL_UNSIGNED_BYTE, q ? GL_LINEAR : GL_NEAREST);
         p_glGenFramebuffers(1, &hd_fbo[i]);
         p_glBindFramebuffer(GL_FRAMEBUFFER, hd_fbo[i]);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hd_tex[i], 0);
@@ -1414,7 +1487,7 @@ static void free_fbs(void) {
         GLuint t[6] = { f->color, f->attr, f->depth, f->post, f->ao, f->lamp }, b[3] = { f->fbo, f->post_fbo, f->ao_fbo };
         p_glDeleteTextures(6, t); p_glDeleteFramebuffers(3, b);
     }
-    p_glDeleteTextures(5, hd_tex); p_glDeleteFramebuffers(5, hd_fbo);
+    p_glDeleteTextures(6, hd_tex); p_glDeleteFramebuffers(6, hd_fbo);
     p_glDeleteTextures(1, &final_tex); p_glDeleteFramebuffers(1, &final_fbo);
     if (held_tex) { p_glDeleteTextures(1, &held_tex); p_glDeleteFramebuffers(1, &held_fbo); held_tex = held_fbo = 0; held_w = held_h = 0; }
 }
@@ -1433,7 +1506,7 @@ int gl_render_init(int scale) {
     g_scale = scale < 1 ? 1 : scale > max_scale() ? max_scale() : scale;
     prog_poly = program(VS_POLY, FS_POLY, 1);
     prog_post = program(VS_QUAD, FS_POST, 0);
-    prog_bit = program(VS_BIT, FS_BIT, 0);
+    prog_bit = program(VS_BIT, FS_BIT, 0); prog_water = program(VS_QUAD, FS_WATER, 0);
     prog_ao = program(VS_QUAD, FS_AO, 0);
     prog_hdown = program(VS_QUAD, FS_HDOWN, 0); prog_hblur = program(VS_QUAD, FS_HBLUR, 0); prog_hd = program(VS_QUAD, FS_HD, 0);
     prog_comp = program(VS_QUAD, FS_COMP, 0);
@@ -1443,7 +1516,7 @@ int gl_render_init(int scale) {
     prog_ghost = program(VS_QUAD, FS_GHOST, 0);
     prog_ff = program(VS_QUAD, FS_FF, 0);
     prog_ovl = program(VS_QUAD, FS_OVL, 0);
-    if (!prog_poly || !prog_post || !prog_ao || !prog_bit || !prog_hdown || !prog_hblur || !prog_hd || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
+    if (!prog_poly || !prog_post || !prog_ao || !prog_bit || !prog_water || !prog_hdown || !prog_hblur || !prog_hd || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
     p_glGenVertexArrays(1, &vao_poly); p_glBindVertexArray(vao_poly);
     p_glGenBuffers(1, &vbo_poly); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_poly);
     GLsizei stride = VTX_FLOATS * sizeof(float);
@@ -1581,7 +1654,7 @@ static int push_smooth(int* nv, const Poly* p, int bank, float alpha, float text
 #define ST_TRANS 0x40                    /* a translucent polygon is on it (its id: bits 0-4, of the DS's 0-5) */
 #define ST_MASKBIT 0x20                  /* marked by the latest shadow mask */
 #define ST_ID 0x1F
-typedef struct { int first, count; GLuint tex; int sampler; float tw, th; int translucent, depth_write, depth_eq, lines, pid, shadow, fog, alpha1, hd, scene; } Batch;
+typedef struct { int first, count; GLuint tex; int sampler; float tw, th; int translucent, depth_write, depth_eq, lines, pid, shadow, fog, alpha1, hd, scene, cut; } Batch;
 static Batch* g_batches; static int g_bcap;
 
 static void gl_vblank(void) {
@@ -1863,6 +1936,51 @@ static void air_now(const View* v, const World* o, const Place* place, const Lig
         }
     }
 }
+/* ---- the light of a spell: whatever flares up in a battle (see-through, bright, more of it than there was) lights the ground
+ * and everybody near it in its own colour. Into l, c (as a lamp); how strong it is. */
+static float spell_now(const Frame3D* f, const View* v, const World* o, const Place* place, float l[4], float c[4]) {
+    static float base, now, at[3], col[3];
+    if (!place->battle || !o->ok || !g_hd2d_battle) { base = now = 0; return 0; }
+    double sum = 0, p3[3] = { 0, 0, 0 }, c3[3] = { 0, 0, 0 };
+    for (int i = f->n_opaque; i < f->n; i++) {
+        const Poly* p = f->order[i]; float t[4], x0 = 1e9f, x1 = -1e9f, x = 0, y = 0, w = 0;
+        if (!p->sm || ((p->attr >> 4) & 3) == 3 || !smooth_in_view(f->sm_bank, p->sm) || smooth_is_water(f->sm_bank, p->sm) || !smooth_tint(f->sm_bank, p->sm, t)) continue;
+        float lum = t[0] * 0.30f + t[1] * 0.55f + t[2] * 0.15f, top = fmaxf(t[0], fmaxf(t[1], t[2]));
+        if (top < 0.42f) continue;                              /* a shadow, smoke */
+        for (int k = 0; k < p->n; k++) { x0 = fminf(x0, p->v[k].x); x1 = fmaxf(x1, p->v[k].x); x += p->v[k].x; y += p->v[k].y; w += 1.0f / p->v[k].iw; }
+        x /= (float)p->n; y /= (float)p->n; w /= (float)p->n;
+        double k = (double)(x1 - x0) * (double)(p->ymax - p->ymin + 1) / (g_half_w * 2.0 * 192.0) * t[3] * (0.4 * top + 0.6 * lum);
+        sum += k; for (int j = 0; j < 3; j++) c3[j] += k * t[j];
+        p3[0] += k * (x / g_half_w - 1) * v->xy[0] * w; p3[1] += k * (1 - y / 96) * v->xy[1] * w; p3[2] += k * w;
+    }
+    float s = (float)sum, want = fminf(1, fmaxf(0, s - base * 1.25f) * 45);
+    base += (s - base) * (s < base ? 0.05f : 0.004f);           /* what is always there (a veil of light in the scene) is no spell */
+    if (sum > 1e-6 && want > 0.02f) {
+        float top = 1e-3f, k = now > 0.05f ? 0.35f : 1.0f;
+        for (int j = 0; j < 3; j++) top = fmaxf(top, (float)(c3[j] / sum));
+        for (int j = 0; j < 3; j++) { float q = (float)(c3[j] / sum) / top; at[j] += ((float)(p3[j] / sum) - at[j]) * k; col[j] += (q * q - col[j]) * k; }   /* (squared: more of its own colour) */
+    }
+    now += (want - now) * (want > now ? 0.5f : 0.14f);
+    if (now < 0.01f) return 0;
+    float t = (float)(g_frame % 360000) / 60.0f, flick = 0.90f + 0.10f * sinf(t * 23);
+    for (int j = 0; j < 3; j++) { l[j] = at[j] + v->up[j] * o->unit * 0.06f; c[j] = col[j] * now * flick * 1.7f; }
+    l[2] -= o->unit * 0.04f; l[3] = o->unit * (0.45f + 0.45f * now); c[3] = 1;
+    return now;
+}
+/* See-through: how far what hides the hero is cut away (0 to 1), eased. The drawn polygons between the camera and him count. */
+static float cut_now(const Frame3D* f, const Place* place, float unit) {
+    static float now; float cam[3], pt[4][3], up[3]; int hid[4] = { 0 }, any = 0;
+    if (g_see_through && !place->battle && pivot_base() && g_pivot_dist > 0 && smooth_up(f->sm_bank, up)) {
+        pivot_eye(cam, pt[0]);
+        static const float H[4] = { 0, 0.045f, 0.085f, -0.03f };
+        for (int i = 3; i >= 0; i--) for (int k = 0; k < 3; k++) pt[i][k] = pt[0][k] + up[k] * H[i] * unit;
+        for (int i = 0; i < f->n; i++) if (f->order[i]->sm) for (int j = 0; j < 4; j++) if (!hid[j]) hid[j] = smooth_hides(f->sm_bank, f->order[i]->sm, cam, (const float (*)[3])&pt[j], 1, unit) > 0;
+        any = hid[0] + hid[1] + hid[2] + hid[3] >= 2;
+    }
+    now += ((any ? 1.0f : 0.0f) - now) * (any ? 0.22f : 0.10f);
+    if (!any && now < 0.02f) now = 0;
+    return now;
+}
 static void full_pass(GLuint prog, GLuint fbo, int w, int h) {
     p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     p_glViewport(0, 0, w, h);
@@ -1905,7 +2023,7 @@ static void gl_render_(const Frame3D* f) {
     float *zw = vw.zw, *xy = vw.xy, *sun = vw.sun;
     int hd = persp && g_scale >= 2 ? g_hd2d : 0, shade = persp && g_scale >= 2 && (g_scene_shade || hd);
     float focus = hd ? focus_of(f) : 0;
-    if (g_freecam && pivot_base()) {                            /* what the free camera goes round */
+    if ((g_freecam || g_see_through) && pivot_base()) {                            /* what the free camera goes round */
         float d = smooth_hero(f->sm_bank, pivot_base());
         if (d > 0) g_pivot_dist = g_pivot_dist > 0 && d < g_pivot_dist * 2 && d > g_pivot_dist / 2 ? g_pivot_dist + (d - g_pivot_dist) * 0.12f : d;
     }
@@ -1941,16 +2059,27 @@ static void gl_render_(const Frame3D* f) {
         fires += (fminf(most, 1) - fires) * (fresh ? 1 : 0.05f);
         lit = *li; li = &lit;
         if (place->inside) for (int k = 0; k < 3; k++) lit.shade[k] *= 1 - fires * (place->timeless ? 0.34f : 0.16f);
+        float sl[4], sc[4], spell = spell_now(f, &vw, &wo, place, sl, sc);
+        if (spell > 0) {                                        /* first in the row: things stand in its light; all else is a little darker */
+            if (nl == MAX_LAMPS) nl--;
+            memmove(lp[1], lp[0], sizeof lp[0] * (size_t)nl); memmove(lc[1], lc[0], sizeof lc[0] * (size_t)nl);
+            memcpy(lp[0], sl, sizeof sl); memcpy(lc[0], sc, sizeof sc); nl++;
+            for (int k = 0; k < 3; k++) { lit.shade[k] *= 1 - 0.32f * spell; lit.lit[k] *= 1 - 0.22f * spell; }
+        }
         air_now(&vw, &wo, place, li, nwin, wc, wh, wv, wn, wb);
     }
+    int water = 0;
+    if (hd && g_hd2d_water && wo.ok) { smooth_water_name = place_water_texture; water = smooth_water_look(f->sm_bank, !place->inside); }
+    float cut = 0;
+    if (persp && pivot_base()) { const int32_t* q = pivot_base(); cut = cut_now(f, place, 2 * g_pivot_dist * -(float)q[11] / (float)q[5]); }
     {   /* the log: what the settings have to work with */
         static int said = 0; static uint64_t next = 0; static int was = -1;
-        int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5 | place->inside << 7 | place->time << 8 | nwin << 10 | nl << 14 | wo.ok << 18 | g_hd2d_lamps << 19 | g_hd2d_motes << 20 | g_hd2d_clouds << 21;
+        int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5 | place->inside << 7 | place->time << 8 | nwin << 10 | nl << 14 | wo.ok << 18 | g_hd2d_lamps << 19 | g_hd2d_motes << 20 | g_hd2d_clouds << 21 | (water > 0) << 22 | (cut > 0.5f) << 23;
         if (said < 120 && f->n > 60 && (now != was || g_frameno >= next)) {
             int st[6]; smooth_stats(f->sm_bank, st);
-            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, windows %d, lamps %d, motes %d, camera %d, unit %.2f\n",
+            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, windows %d, lamps %d, motes %d, camera %d, unit %.2f, water %d, hidden %d\n",
                     now, g_scale, f->n, st[0], st[1], st[2], st[3], st[4], st[5], persp, f->wbuf ? "w" : "z", focus, sun[0], sun[1], sun[2],
-                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", nwin, nl, g_nbit, wo.ok, wo.unit);
+                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", nwin, nl, g_nbit, wo.ok, wo.unit, water, cut > 0.5f);
             said++; was = now; next = g_frameno + 1800;
         }
     }
@@ -1990,6 +2119,11 @@ static void gl_render_(const Frame3D* f) {
             for (int k = 0; k < p->n; k++) { x0 = fminf(x0, p->v[k].x); x1 = fmaxf(x1, p->v[k].x); }
             if (x1 - x0 > 240 && p->ymax - p->ymin > 180) b.scene = 0;
         }
+        if (water && b.scene == 5 && smooth_is_water(f->sm_bank, p->sm)) { b.scene = 6; b.depth_write = 1; }   /* (the water needs its own depth, not its bed's) */
+        if (cut > 0 && b.scene == 5 && p->sm) {
+            float cam[3], h[1][3]; pivot_eye(cam, h[0]); const int32_t* q = pivot_base();
+            b.cut = smooth_hides(f->sm_bank, p->sm, cam, (const float (*)[3])h, 1, 2 * g_pivot_dist * -(float)q[11] / (float)q[5]) >= 0;
+        }
         b.first = nv;
         float a = wire ? 31.0f : (float)alpha;
         if (wire) {
@@ -2007,7 +2141,7 @@ static void gl_render_(const Frame3D* f) {
             Batch* l = &g_batches[nb - 1];
             if (l->tex == b.tex && l->sampler == b.sampler && l->translucent == b.translucent && l->depth_write == b.depth_write &&
                 l->depth_eq == b.depth_eq && l->lines == b.lines && l->first + l->count == b.first &&
-                (!b.translucent || (l->pid == b.pid && l->fog == b.fog)) && l->shadow == b.shadow && !b.shadow && l->scene == b.scene) { l->count += b.count; continue; }
+                (!b.translucent || (l->pid == b.pid && l->fog == b.fog)) && l->shadow == b.shadow && !b.shadow && l->scene == b.scene && l->cut == b.cut) { l->count += b.count; continue; }
         }
         if (nb == g_bcap) { g_bcap = g_bcap ? g_bcap * 2 : 1024; g_batches = realloc(g_batches, sizeof(Batch) * (size_t)g_bcap); }
         g_batches[nb++] = b;
@@ -2070,7 +2204,9 @@ static void gl_render_(const Frame3D* f) {
     GLint loc_softa = p_glGetUniformLocation(prog_poly, "u_softa");
     GLint loc_part = p_glGetUniformLocation(prog_poly, "u_part");
     p_glUniform1i(loc_part, 0);
-    GLint loc_scene = p_glGetUniformLocation(prog_poly, "u_scene");
+    GLint loc_scene = p_glGetUniformLocation(prog_poly, "u_scene"), loc_cuts = p_glGetUniformLocation(prog_poly, "u_cuts");
+    p_glUniform4f(p_glGetUniformLocation(prog_poly, "u_cut"), (float)g_fb3_w * 0.5f, (float)g_fb_h * 0.478f, 31.0f * (float)g_scale * cut + 0.01f,
+                  pivot_base() ? g_pivot_dist * -(float)pivot_base()[11] / 4096 * 0.965f : 0);
     p_glEnable(GL_DEPTH_TEST);
     p_glActiveTexture(GL_TEXTURE0);
     int blend_on = (disp3d >> 3) & 1;
@@ -2095,6 +2231,7 @@ static void gl_render_(const Frame3D* f) {
         if (softa) { p_glActiveTexture(GL_TEXTURE5); p_glBindTexture(GL_TEXTURE_2D, b->tex); p_glBindSampler(5, samplers[b->sampler]); p_glActiveTexture(GL_TEXTURE0); }
         p_glUniform2f(loc_texsize, b->tw, b->th);
         p_glUniform1i(loc_scene, b->scene ? b->scene : 3);
+        p_glUniform1i(loc_cuts, b->cut);
         p_glUniform1i(loc_sharpa, (g_smooth || b->hd) && b->alpha1);
         p_glDepthFunc(b->depth_eq ? GL_EQUAL : GL_LESS);
         p_glDepthMask(b->depth_write ? GL_TRUE : GL_FALSE);
@@ -2139,7 +2276,7 @@ static void gl_render_(const Frame3D* f) {
         GLint ref = ST_SOLID | ST_TRANS | (b->pid & ST_ID);
         /* translucent pixels keep the opaque polygon id; their fog flag is the pixel's AND the
          * polygon's (the DS): a polygon with fog leaves it as it was, one without clears it */
-        p_glColorMaski(1, 0, b->fog ? 0 : 1, 0, b->scene == 3);   /* (and a see-through window is a window, whatever is under it) */
+        p_glColorMaski(1, 0, b->fog ? 0 : 1, 0, b->scene == 3 || b->scene == 6);   /* (and a see-through window is a window, whatever is under it) */
         if (b->shadow == 2) {                                   /* the shadow: only on marked pixels; clears the marks */
             if (blend_on) { p_glEnablei(GL_BLEND, 0); p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX); }
             else p_glDisablei(GL_BLEND, 0);
@@ -2195,6 +2332,21 @@ static void gl_render_(const Frame3D* f) {
         p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_rim"), li->edge);
         p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_nl"), nl);
         if (nl) { p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_lp"), nl, lp[0]); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_lc"), nl, lc[0]); }
+        {   /* light in shafts: the same all along its way, so it falls slanting; wide, slow patches of it */
+            float rx[4] = { 0 }, rz[4] = { 0 }, ry[4] = { 0 }, how = 0, sw[3] = { 0 };
+            if (hd && wo.ok && g_hd2d_mist && !place->inside) {
+                for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) sw[i] += wo.back[3 * i + k] * sun[k];
+                if (sw[1] > 0.2f) {
+                    float k = 6.0f / wo.unit, t = (float)(g_frame % 3600000) / 60.0f, a = fmaxf(-1.6f, fminf(1.6f, sw[0] / sw[1])), b = fmaxf(-1.6f, fminf(1.6f, sw[2] / sw[1]));
+                    for (int i = 0; i < 3; i++) { rx[i] = (wo.back[i] - wo.back[3 + i] * a) * k; rz[i] = (wo.back[6 + i] - wo.back[3 + i] * b) * k; ry[i] = wo.back[3 + i] / wo.unit; }
+                    for (int i = 0; i < 3; i++) { rx[3] -= rx[i] * wo.off[i]; rz[3] -= rz[i] * wo.off[i]; ry[3] -= ry[i] * wo.off[i]; }
+                    ry[3] -= wo.mid[1] / wo.unit; rx[3] += fmodf(t * 0.05f, 1000); rz[3] += fmodf(t * 0.02f, 1000);
+                    static const float H[4] = { 0.20f, 0.60f, 0.36f, 0.58f }; how = H[place->time] * (place->battle ? 0.5f : 1);
+                }
+            }
+            p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_rx"), 1, rx); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_rz"), 1, rz); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_ry"), 1, ry);
+            p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_rays"), how);
+        }
         {   /* the clouds' shadows: patches a bit bigger than the picture is high, drifting; weaker under the moon */
             float cx[4] = { 0 }, cz[4] = { 0 }, how[4] = { 0 };
             if (hd && wo.ok && g_hd2d_clouds && !place->inside) {
@@ -2230,7 +2382,7 @@ static void gl_render_(const Frame3D* f) {
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_ao"), 3);
     p_glActiveTexture(GL_TEXTURE4); p_glBindTexture(GL_TEXTURE_2D, fb->lamp); p_glBindSampler(4, 0);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_lamps"), 4);
-    p_glUniform1f(p_glGetUniformLocation(prog_post, "u_lampk"), place->inside ? 1.5f : 0.95f);
+    p_glUniform1f(p_glGetUniformLocation(prog_post, "u_lampk"), place->inside ? 1.5f : place->time == TOD_NIGHT ? 0.62f : 0.85f);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_shade"), shade);
     p_glUniform1f(p_glGetUniformLocation(prog_post, "u_hd"), hd == 2 ? 1.0f : hd ? 0.55f : 0.0f);
     p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_cshade"), 1, li->shade); p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_clit"), 1, li->lit);
@@ -2266,12 +2418,41 @@ static void gl_render_(const Frame3D* f) {
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     if (hd) {                                                    /* the HD-2D look: glow, the miniature blur, colours */
         int qw = (g_fb3_w + 3) / 4, qh = (g_fb_h + 3) / 4;
+        /* the world's ground and height from the picture's space, in units, from the hero (steady under a moving camera) */
+        float gx[4] = { 0 }, gy[4] = { 0 }, gz[4] = { 0 }, clock = (float)(g_frame % 216000) / 60.0f; int pic = 0;
+        if (wo.ok) {
+            for (int i = 0; i < 3; i++) { gx[i] = wo.back[i] / wo.unit; gy[i] = wo.back[3 + i] / wo.unit; gz[i] = wo.back[6 + i] / wo.unit; }
+            for (int i = 0; i < 3; i++) { gx[3] -= gx[i] * wo.off[i]; gy[3] -= gy[i] * wo.off[i]; gz[3] -= gz[i] * wo.off[i]; }
+            gy[3] -= wo.mid[1] / wo.unit;
+        }
+        if (water) {
+            static const float SKY[4][3] = { { 0.10f, 0.16f, 0.32f }, { 0.86f, 0.78f, 0.72f }, { 0.62f, 0.80f, 0.96f }, { 0.72f, 0.52f, 0.54f } };
+            static const float SHINE[4][3] = { { 0.62f, 0.76f, 1.0f }, { 1.0f, 0.86f, 0.58f }, { 1.0f, 0.97f, 0.86f }, { 1.0f, 0.70f, 0.34f } };
+            float ax[3], az[3], none[3] = { 0.10f, 0.12f, 0.16f }, sh[3], l;
+            view_point(&vw, wo.eye, 0, ax); view_point(&vw, wo.eye + 6, 0, az);
+            for (int k = 0; k < 3; k++) sh[k] = vw.up[k] * 0.62f;
+            sh[0] += li->side * 0.55f; sh[2] += 0.75f;           /* the glitter lies towards the far side, where it can be seen */
+            l = sqrtf(sh[0] * sh[0] + sh[1] * sh[1] + sh[2] * sh[2]); for (int k = 0; k < 3; k++) sh[k] /= l;
+            p_glUseProgram(prog_water);
+            bind_at(prog_water, "u_src", 0, hd_tex[0]); bind_at(prog_water, "u_attr", 1, fb->attr); bind_at(prog_water, "u_depth", 2, fb->depth);
+            p_glUniform1i(p_glGetUniformLocation(prog_water, "u_wbuf"), f->wbuf);
+            p_glUniform2f(p_glGetUniformLocation(prog_water, "u_zw"), zw[0], zw[1]); p_glUniform2f(p_glGetUniformLocation(prog_water, "u_xy"), xy[0], xy[1]);
+            p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_wx"), 1, gx); p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_wz"), 1, gz);
+            p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_ax"), 1, ax); p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_ay"), 1, vw.up); p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_az"), 1, az);
+            p_glUniform1f(p_glGetUniformLocation(prog_water, "u_time"), clock); p_glUniform1f(p_glGetUniformLocation(prog_water, "u_unit"), wo.unit);
+            p_glUniform1f(p_glGetUniformLocation(prog_water, "u_amount"), hd == 2 ? 1.0f : 0.65f); p_glUniform1f(p_glGetUniformLocation(prog_water, "u_px"), 9.0f * (float)g_scale);
+            p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_sky"), 1, place->inside ? none : SKY[place->time]); p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_shine"), 1, sh);
+            float dark[3] = { 0, 0, 0 }; p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_shinec"), 1, place->inside ? dark : SHINE[place->time]);
+            p_glUniform1i(p_glGetUniformLocation(prog_water, "u_nl"), nl);
+            if (nl) { p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_lp"), nl, lp[0]); p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_lc"), nl, lc[0]); }
+            full_pass(prog_water, hd_fbo[5], g_fb3_w, g_fb_h); pic = 5;
+        }
         if (g_nbit) {                                           /* what is in the air, before the glow */
             p_glUseProgram(prog_bit);
             bind_at(prog_bit, "u_attr", 0, fb->attr); bind_at(prog_bit, "u_depth", 1, fb->depth);
             p_glUniform1i(p_glGetUniformLocation(prog_bit, "u_wbuf"), f->wbuf);
             p_glUniform2f(p_glGetUniformLocation(prog_bit, "u_zw"), zw[0], zw[1]);
-            p_glBindFramebuffer(GL_FRAMEBUFFER, hd_fbo[0]); p_glViewport(0, 0, g_fb3_w, g_fb_h);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, hd_fbo[pic]); p_glViewport(0, 0, g_fb3_w, g_fb_h);
             p_glBindVertexArray(vao_bit); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bit);
             p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(BitVtx) * 6 * (size_t)g_nbit), g_bit, GL_STREAM_DRAW);
             p_glEnablei(GL_BLEND, 0); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
@@ -2280,7 +2461,7 @@ static void gl_render_(const Frame3D* f) {
         }
         for (int g = 0; g < 2; g++) {                           /* 0: the blurred picture (hd_tex[1]), 1: what glows (hd_tex[3]) */
             p_glUseProgram(prog_hdown);
-            bind_at(prog_hdown, "u_src", 0, hd_tex[0]); bind_at(prog_hdown, "u_attr", 1, fb->attr);
+            bind_at(prog_hdown, "u_src", 0, hd_tex[pic]); bind_at(prog_hdown, "u_attr", 1, fb->attr);
             p_glUniform1i(p_glGetUniformLocation(prog_hdown, "u_bright"), g);
             full_pass(prog_hdown, hd_fbo[1 + 2 * g], qw, qh);
             p_glUseProgram(prog_hblur);
@@ -2292,11 +2473,20 @@ static void gl_render_(const Frame3D* f) {
             }
         }
         p_glUseProgram(prog_hd);
-        bind_at(prog_hd, "u_src", 0, hd_tex[0]); bind_at(prog_hd, "u_attr", 1, fb->attr); bind_at(prog_hd, "u_depth", 2, fb->depth);
+        bind_at(prog_hd, "u_src", 0, hd_tex[pic]); bind_at(prog_hd, "u_attr", 1, fb->attr); bind_at(prog_hd, "u_depth", 2, fb->depth);
         bind_at(prog_hd, "u_soft", 3, hd_tex[1]); bind_at(prog_hd, "u_glow", 4, hd_tex[3]);
         p_glUniform1i(p_glGetUniformLocation(prog_hd, "u_wbuf"), f->wbuf);
         p_glUniform2f(p_glGetUniformLocation(prog_hd, "u_zw"), zw[0], zw[1]);
         p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_focus"), focus);
+        {   /* mist: in the distance, and low over the ground in the morning, at night and in caves */
+            static const float FAR_[4] = { 0.46f, 0.46f, 0.34f, 0.42f }, LOW[4] = { 0.46f, 0.50f, 0, 0.16f };
+            static const float C[4][3] = { { 0.26f, 0.34f, 0.56f }, { 0.96f, 0.86f, 0.76f }, { 0.76f, 0.86f, 0.96f }, { 0.94f, 0.68f, 0.52f } }, CAVE[3] = { 0.36f, 0.38f, 0.46f };
+            float q[4] = { 0, 0, focus, 0 };
+            if (g_hd2d_mist && wo.ok && focus > 0) { if (!place->inside) { q[0] = FAR_[place->time]; q[1] = LOW[place->time]; } else if (place->timeless) { q[0] = 0.16f; q[1] = 0.40f; } if (place->battle) { q[0] *= 0.5f; q[1] *= 0.5f; } }
+            p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_mist"), 1, q); p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_mistc"), 1, place->inside ? CAVE : C[place->time]);
+            p_glUniform2f(p_glGetUniformLocation(prog_hd, "u_xy"), xy[0], xy[1]); p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_time"), clock);
+            p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_wx"), 1, gx); p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_wy"), 1, gy); p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_wz"), 1, gz);
+        }
         { float g[3] = { li->sat, li->glow, li->vignette }; p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_grade"), 1, g); }
         p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_tlow"), 1, li->low); p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_thigh"), 1, li->high_c);
         p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_blur"), !g_hd2d_blur ? 0.0f : hd == 2 ? 1.0f : 0.6f);

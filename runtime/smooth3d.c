@@ -15,7 +15,7 @@ int g_smooth_models = 0, g_smooth_scenery = 0, g_scene_shade = 0;               
 #define HASH 32768                        /* a power of two, over 4 * POLYS / 2 points in practice */
 #define STRENGTH 0.7f                     /* 0 flat, 1 all of the curve */
 
-typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode, seen, any; uint16_t proj; uint32_t tex, pal; int16_t mat; } Pol;   /* scene: curves as scenery */
+typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode, seen, any; uint16_t proj; uint32_t tex, pal; int16_t mat; int32_t roll; uint8_t water, alpha; } Pol;   /* scene: curves as scenery */
 typedef struct { float m[16], vp[4]; } Proj;
 typedef struct { int32_t key[3]; float n[3], sum, g[3], gsum, soft, blade, bulge; int next; uint8_t used, hard, sent, near, scene, model; } Point;   /* g: the faces' own directions; near: a polygon here curves; soft: how much this one curves things, 0 (hard) to 1 */
 typedef struct { Pol p[POLYS]; int n; Proj proj[PROJS]; int nproj; Point* pts; int npts, ready; } Bank;
@@ -46,7 +46,7 @@ int smooth_note(int bank, const SmCorner* c, int nverts, uint32_t attr, const in
     for (int i = 0; i < nverts; i++) any |= c[i].sent;
     p->persp = (uint8_t)persp; p->mode = (uint8_t)mode; p->bulge = 0;
     memcpy(p->up, c[0].up, 12);
-    p->tex = p->pal = 0; p->mat = -1;
+    p->tex = p->pal = 0; p->mat = -1; p->roll = 0; p->water = 0; p->alpha = (uint8_t)((attr >> 16) & 31);
     p->seen = (uint8_t)seen; p->any = (uint8_t)any;             /* (what curves: smooth_prepare, so a setting can change under a still picture) */
     return ++b->n;
 }
@@ -176,7 +176,7 @@ int smooth_is_scene(int bank, int id) {
  * that is called a window. */
 void (*smooth_texel)(uint32_t, uint32_t, int, int, uint16_t*, uint8_t*);
 int (*smooth_window_name)(uint32_t);
-void smooth_tex(int bank, int id, uint32_t param, uint32_t pal) { Bank* b = &g_bank[bank & 1]; if (id >= 1 && id <= b->n) { b->p[id - 1].tex = param; b->p[id - 1].pal = pal; } }
+void smooth_tex(int bank, int id, uint32_t param, uint32_t pal, int32_t roll) { Bank* b = &g_bank[bank & 1]; if (id >= 1 && id <= b->n) { Pol* p = &b->p[id - 1]; p->tex = param; p->pal = pal; p->roll = roll; } }
 typedef struct { uint32_t key; float s0, s1, t0, t1, lum, w, col[3]; uint8_t used, kind, seen, framed; int next, wait; } Pane;   /* kind: 0 none, 1 a pane, 2 bright all over */
 #define PANES 4096
 #define GRID 24
@@ -284,7 +284,7 @@ float smooth_hero(int bank, const int32_t P[16]) {
     }
     return n > 1e-3 ? (float)(n / s) : 0;
 }
-typedef struct { uint32_t key; float col[3]; uint8_t used, kind; int next, wait; } Fire;   /* kind: 1 a lamp, 2 a flame */
+typedef struct { uint32_t key; float col[3], avg[4]; int32_t roll; uint8_t used, kind, blue, rolls, seen; int next, wait; } Fire;   /* kind: 1 a lamp, 2 a flame */
 #define FIRES 1024
 static Fire g_fire[FIRES]; static int g_nfire, g_fturn;
 static void fire_look(const Pol* p, Fire* e) {
@@ -292,7 +292,8 @@ static void fire_look(const Pol* p, Fire* e) {
     float sum[3] = { 0, 0, 0 }, lum = 0, vc[3], top = 0;
     for (int c = 0; c < 3; c++) { vc[c] = 0; for (int k = 0; k < p->nv; k++) vc[c] += p->at[k][c]; if (vc[c] > top) top = vc[c]; }
     for (int c = 0; c < 3; c++) vc[c] = top > 0 ? vc[c] / top : 1;     /* its tint, not its dimness: the game darkens everything at night */
-    e->kind = 0;
+    e->kind = 0; e->blue = 0; memset(e->avg, 0, sizeof e->avg);
+    int blue = 0;
     if (!format && !(top > 20.0f * p->nv)) return;
     for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
         float s = ((float)x + 0.5f) / 16, t = ((float)y + 0.5f) / 16, uv[2], c3[3] = { vc[0], vc[1], vc[2] };
@@ -309,8 +310,13 @@ static void fire_look(const Pol* p, Fire* e) {
         float r = c3[0], g = c3[1], b = c3[2], l = r * 0.30f + g * 0.55f + b * 0.15f;
         n++; lum += l; for (int c = 0; c < 3; c++) sum[c] += c3[c];
         warm += (r > 0.62f && r >= g - 0.02f && g >= b - 0.02f && r - b > 0.22f && l > 0.40f) || l > 0.88f;
+        blue += (b > r + 0.10f && b >= g - 0.07f && b > 0.22f) || (l > 0.80f && b >= r - 0.03f);      /* (with its foam) */
         bright += l > 0.72f; orange += r > 0.75f && g < 0.72f && r - b > 0.4f; dark += l < 0.30f;
     }
+    if (!n) return;
+    for (int c = 0; c < 3; c++) e->avg[c] = sum[c] / (float)n;
+    e->avg[3] = (float)n / (float)all;
+    e->blue = format && blue * 100 >= n * 80 && e->avg[2] > e->avg[0] + 0.10f && n * 100 >= all * 90;
     if (n < 8) return;
     lum /= (float)n;
     float wide = (sum[0] - sum[2]) / (float)n;                  /* how warm it is altogether */
@@ -320,11 +326,91 @@ static void fire_look(const Pol* p, Fire* e) {
     float m = fmaxf(sum[0], fmaxf(sum[1], sum[2]));
     e->col[0] = 1; e->col[1] = fminf(0.85f, fmaxf(0.50f, sum[1] / m)); e->col[2] = fminf(0.62f, fmaxf(0.18f, sum[2] / m));
 }
+static Fire* fire_of(const Pol* p, int* looks) {
+    float top = 0; uint32_t h = mix(mix(0x811C9DC5u, p->tex), p->pal);
+    for (int j = 0; j < 3; j++) top = fmaxf(top, p->at[0][j]);
+    for (int j = 0; j < 3; j++) h = mix(h, top > 0 ? (uint32_t)(int)(p->at[0][j] / top * 8) : 8);
+    int at = (int)(h % FIRES);                                  /* by its texture alone: a flame's picture may run across it */
+    for (int t = 0; t < 64; t++, at = (at + 1) % FIRES) {
+        if (g_fire[at].used && g_fire[at].key != h) continue;
+        Fire* e = &g_fire[at];
+        if (!e->used) { memset(e, 0, sizeof *e); e->used = 1; e->key = h; e->wait = 15; e->next = g_fturn; g_nfire++; }
+        if (g_fturn >= e->next && *looks < 150) { fire_look(p, e); (*looks)++; e->next = g_fturn + e->wait; if (e->wait < 480) e->wait *= 2; }
+        return e;
+    }
+    return NULL;
+}
+static void fires_turn(void) { g_fturn++; if (g_nfire > FIRES * 3 / 4) { memset(g_fire, 0, sizeof g_fire); g_nfire = 0; } }
+int (*smooth_water_name)(uint32_t);
+int smooth_water_look(int bank, int outside) {
+    Bank* b = &g_bank[bank & 1]; int looks = 0, n = 0;
+    if (!smooth_texel) return 0;
+    fires_turn();
+    for (int i = 0; i < b->n; i++) {
+        Pol* p = &b->p[i]; p->water = 0;
+        if (!p->persp || p->mode == 2 || !p->seen || !(p->tex >> 26 & 7)) continue;
+        float u[3], v[3], f[3];
+        for (int j = 0; j < 3; j++) { u[j] = p->eye[p->nv - 2][j] - p->eye[0][j]; v[j] = p->eye[p->nv - 1][j] - p->eye[p->nv == 4 ? 1 : 0][j]; }
+        f[0] = u[1] * v[2] - u[2] * v[1]; f[1] = u[2] * v[0] - u[0] * v[2]; f[2] = u[0] * v[1] - u[1] * v[0];
+        float l = sqrtf(dot(f, f) * dot(p->up, p->up));
+        if (!(l > 0) || fabsf(dot(f, p->up)) < 0.94f * l) continue;      /* level, within 20 degrees */
+        Fire* e = fire_of(p, &looks);
+        if (!e) continue;
+        if (e->seen && p->roll != e->roll) { if (e->rolls < 200) e->rolls++; }      /* (a texture that runs along: twice is enough to tell) */
+        e->roll = p->roll; e->seen = 1;
+        int named = smooth_water_name && smooth_water_name(p->tex);
+        if (named || (e->blue && (outside || e->rolls >= 2 || p->alpha < 31))) { p->water = 1; n++; }
+    }
+    return n;
+}
+int smooth_is_water(int bank, int id) { const Bank* b = &g_bank[bank & 1]; return id >= 1 && id <= b->n && b->p[id - 1].water; }
+int smooth_tint(int bank, int id, float c[4]) {
+    const Bank* b = &g_bank[bank & 1]; static int looks, turn;
+    if (id < 1 || id > b->n || !smooth_texel) return 0;
+    if (turn != g_fturn) { turn = g_fturn; looks = 0; }
+    const Pol* p = &b->p[id - 1]; const Fire* e = fire_of(p, &looks); float top = 0;
+    if (!e) return 0;
+    for (int j = 0; j < 3; j++) { float m = 0; for (int k = 0; k < p->nv; k++) m += p->at[k][j]; top = fmaxf(top, m / (float)p->nv / 31); }
+    for (int j = 0; j < 3; j++) c[j] = e->avg[j] * fminf(top, 1);
+    c[3] = e->avg[3] * (float)p->alpha / 31;
+    return c[3] > 0;
+}
+static int crosses(const float* o, const float* d, const float* a, const float* b, const float* c) {   /* the way from o along d (0 to 1) through a triangle (Moller-Trumbore) */
+    float e1[3], e2[3], p[3], t[3], q[3];
+    for (int k = 0; k < 3; k++) { e1[k] = b[k] - a[k]; e2[k] = c[k] - a[k]; t[k] = o[k] - a[k]; }
+    p[0] = d[1] * e2[2] - d[2] * e2[1]; p[1] = d[2] * e2[0] - d[0] * e2[2]; p[2] = d[0] * e2[1] - d[1] * e2[0];
+    float det = dot(e1, p); if (fabsf(det) < 1e-12f) return 0;
+    float u = dot(t, p) / det; if (u < 0 || u > 1) return 0;
+    q[0] = t[1] * e1[2] - t[2] * e1[1]; q[1] = t[2] * e1[0] - t[0] * e1[2]; q[2] = t[0] * e1[1] - t[1] * e1[0];
+    float v = dot(d, q) / det; if (v < 0 || u + v > 1) return 0;
+    float s = dot(e2, q) / det; return s > 0.02f && s < 0.97f;
+}
+int smooth_hides(int bank, int id, const float cam[3], const float pt[][3], int npt, float unit) {
+    const Bank* b = &g_bank[bank & 1];
+    if (id < 1 || id > b->n) return -1;
+    const Pol* p = &b->p[id - 1];
+    if (!p->persp || p->mode == 2 || p->water) return -1;
+    float lu = sqrtf(dot(p->up, p->up)), hi = -1e30f, lo = 1e30f;
+    if (!(lu > 0)) return -1;
+    for (int k = 0; k < p->nv; k++) { float d[3] = { p->eye[k][0] - pt[0][0], p->eye[k][1] - pt[0][1], p->eye[k][2] - pt[0][2] }, h = dot(d, p->up) / lu; hi = fmaxf(hi, h); lo = fminf(lo, h); }
+    if (hi < 0.06f * unit) return -1;                           /* below his head: the ground, a step, a low fence */
+    if (lo < 0.05f * unit) {                                    /* a slope of the ground reaches down to him: it stays */
+        float u[3], v[3], f[3];
+        for (int j = 0; j < 3; j++) { u[j] = p->eye[1][j] - p->eye[0][j]; v[j] = p->eye[p->nv - 1][j] - p->eye[0][j]; }
+        f[0] = u[1] * v[2] - u[2] * v[1]; f[1] = u[2] * v[0] - u[0] * v[2]; f[2] = u[0] * v[1] - u[1] * v[0];
+        if (fabsf(dot(f, p->up)) > 0.55f * lu * sqrtf(dot(f, f))) return -1;
+    }
+    int n = 0;
+    for (int i = 0; i < npt; i++) {
+        float d[3] = { pt[i][0] - cam[0], pt[i][1] - cam[1], pt[i][2] - cam[2] };
+        n += crosses(cam, d, p->eye[0], p->eye[1], p->eye[2]) || (p->nv == 4 && crosses(cam, d, p->eye[0], p->eye[2], p->eye[3]));
+    }
+    return n;
+}
 int smooth_lamps(int bank, SmLamp* out, int max, float biggest) {
     const Bank* b = &g_bank[bank & 1]; int no = 0, looks = 0;
     if (!smooth_texel) return 0;
-    g_fturn++;
-    if (g_nfire > FIRES * 3 / 4) { memset(g_fire, 0, sizeof g_fire); g_nfire = 0; }
+    fires_turn();
     for (int i = 0; i < b->n; i++) {
         const Pol* p = &b->p[i];
         if (!p->persp || p->mode == 2 || !p->seen) continue;
@@ -333,17 +419,7 @@ int smooth_lamps(int bank, SmLamp* out, int max, float biggest) {
         for (int k = 0; k < p->nv; k++) { float d[3] = { p->eye[k][0] - c[0], p->eye[k][1] - c[1], p->eye[k][2] - c[2] }; r = fmaxf(r, dot(d, d)); }
         r = sqrtf(r);
         if (!(r > 0) || r > biggest) continue;
-        float top = 0; uint32_t h = mix(mix(0x811C9DC5u, p->tex), p->pal);
-        for (int j = 0; j < 3; j++) top = fmaxf(top, p->at[0][j]);
-        for (int j = 0; j < 3; j++) h = mix(h, top > 0 ? (uint32_t)(int)(p->at[0][j] / top * 8) : 8);
-        Fire* e = NULL; int at = (int)(h % FIRES);              /* by its texture alone: a flame's picture may run across it */
-        for (int t = 0; t < 64; t++, at = (at + 1) % FIRES) {
-            if (g_fire[at].used && g_fire[at].key != h) continue;
-            e = &g_fire[at];
-            if (!e->used) { e->used = 1; e->key = h; e->wait = 15; e->next = g_fturn; g_nfire++; }
-            if (g_fturn >= e->next && looks < 150) { fire_look(p, e); looks++; e->next = g_fturn + e->wait; if (e->wait < 480) e->wait *= 2; }
-            break;
-        }
+        Fire* e = fire_of(p, &looks);
         if (!e || !e->kind) continue;
         if (e->kind == 1) {                                     /* not a bright floor, path or roof */
             float u[3], v[3], f[3];

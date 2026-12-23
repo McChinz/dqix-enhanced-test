@@ -27,8 +27,12 @@ from the finished picture's depth, so everything the game draws in 3D gets it. W
 resolution of 2x or more. The picture behind the menu changes as you switch. The light is the game's own hour: golden in
 the morning, the sun from the top left by day, low and orange in the evening, the moon from the right at night. Indoors there
 is no sun: only what comes through the windows it can find in the walls. Flames, lamps and (after dark) lit windows light what
-is near them; dust, leaves, fireflies and embers float about; clouds' shadows drift over the ground. Each of the three has a switch. If a place is taken for the wrong kind, say so in
+is near them; dust, leaves, fireflies and embers float about; clouds' shadows drift over the ground. Water (level, blue, and see-through, moving or
+outdoors) gets waves, reflections, glitter and foam; there is haze in the distance, low mist in the morning, at night and in caves,
+and light in shafts; spells light up the battle. Each has a switch. If a place is taken for the wrong kind, say so in
 the same menu (kept in `places.txt`). The log says what it had to work with ("3D look").
+
+**See-through** cuts away what stands between the camera and the hero, except the ground. On by default here.
 
 **Smooth models** (on here by default) rounds the characters' and monsters' angular outlines while the game
 runs. It adds no detail the models don't have, and leaves boxes and unlit scenery alone. Turn it off if something looks

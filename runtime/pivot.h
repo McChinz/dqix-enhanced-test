@@ -9,5 +9,6 @@ void pivot_step(void);                    /* a new list of polygons begins */
 void pivot_apply(int32_t proj[16]);       /* a projection was loaded: tilted */
 const int32_t* pivot_base(void);          /* ...what it was before (the game's own view); NULL: none in perspective yet */
 void pivot_reset(void);                   /* back to the game's own height */
+void pivot_eye(float cam[3], float hero[3]);   /* the camera and the hero in the space of the game's own view */
 int  pivot_on(void);                      /* tilted at all */
 #endif

@@ -422,7 +422,7 @@ static void submit_polygon(void) {
         SmCorner sc[4]; int sn = (poly_mode & 1) ? 4 : 3;
         for (int i = 0; i < sn; i++) sc[i] = tmp_sm[i];
         sm_id = smooth_note((int)cur_bank, sc, sn, cur_poly_attr, m_proj, viewport);
-        if (sm_id) { smooth_tex((int)cur_bank, sm_id, tex_param, tex_pal); smooth_pos((int)cur_bank, sm_id, m_pos); }
+        if (sm_id) { smooth_tex((int)cur_bank, sm_id, tex_param, tex_pal, tex_param >> 30 ? (m_tex[12] ^ m_tex[8]) + (m_tex[13] ^ m_tex[9]) * 31 : 0); smooth_pos((int)cur_bank, sm_id, m_pos); }
     }
     Vtx cv[10];
     Vtx* reused[2] = { 0, 0 };

@@ -85,6 +85,13 @@ void pivot_step(void) {
     if (g_pitch > high) g_pitch = high;
 }
 
+void pivot_eye(float cam[3], float hero[3]) {
+    float d = g_pivot_dist, pw = -(float)g_base[11] / 4096, py = (float)g_base[5] / 4096, cy = g_have_base ? -0.083f * d * pw / py : 0, c = cosf(g_pitch), s = sinf(g_pitch);
+    hero[0] = 0; hero[1] = cy; hero[2] = -d;
+    /* the tilt undone for the eye's own place: (0 - hero) turned back, and the hero added */
+    cam[0] = 0; cam[1] = cy + (-cy * c + d * s); cam[2] = -d + (cy * s + d * c);
+}
+
 void pivot_apply(int32_t proj[16]) {
     float pw = -(float)proj[11] / 4096, py = (float)proj[5] / 4096, d = g_pivot_dist;
     if (!(pw > 0.01f) || !(py > 0.01f)) return;                 /* (only a view in perspective, down the eye's -z) */

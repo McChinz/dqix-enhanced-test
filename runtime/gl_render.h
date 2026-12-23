@@ -15,6 +15,7 @@ extern int g_gl_soft_alpha;                           /* above 1x: textures with
 /* Mods (texture packs: the textures folder; dumping; xBR upscaling): gl_render.c */
 void gl_set_texture_pack(int on);
 void gl_set_tex_upscale(int on);
+extern int g_hd2d_water, g_hd2d_mist, g_hd2d_battle, g_see_through;   /* water; mist and light in shafts; light from spells; what hides the hero is cut away */
 extern int g_hd2d_lamps, g_hd2d_motes, g_hd2d_clouds;   /* ...its fire and lamp light, things in the air, clouds' shadows */
 extern int g_hd2d, g_hd2d_blur;                     /* the HD-2D look: 0 off, 1 soft, 2 full; its blur */
 void gl_set_texture_dump(int on);
