@@ -361,6 +361,8 @@ def main():
     ok &= subprocess.run([f"{d}/s"]).returncode == 0
     sh("gcc", "-O2", "-fsigned-char", f"-I{ROOT}/runtime", f"{HERE}/place.c", f"{ROOT}/runtime/place.c", "-o", f"{d}/p")
     ok &= subprocess.run([f"{d}/p"]).returncode == 0
+    sh("gcc", "-O2", "-fsigned-char", f"-I{ROOT}/runtime", f"{HERE}/pivot.c", f"{ROOT}/runtime/pivot.c", "-o", f"{d}/v", "-lm")
+    ok &= subprocess.run([f"{d}/v"]).returncode == 0
     return 0 if ok else 1
 
 

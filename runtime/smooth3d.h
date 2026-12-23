@@ -1,4 +1,4 @@
-/* Smooth models (Enhanced; Graphics > Smooth models): the DS's low-polygon models drawn rounder.
+/* Smooth models (Enhanced; Mods > McChinz Mods): the DS's low-polygon models drawn rounder.
  *
  * The geometry engine notes every polygon as the game sent it (before culling and clipping): its corners in the space
  * the lighting works in, and the normals sent with them. Each triangle is then drawn as many small ones, curved by the
@@ -12,12 +12,12 @@
 #include <stdint.h>
 
 extern int g_smooth_models;               /* the settings */
-/* ...and scenery (Graphics > Smooth scenery): it comes without normals, so they are worked out from its polygons. Only what
+/* ...and scenery (Mods > McChinz Mods): it comes without normals, so they are worked out from its polygons. Only what
  * is clearly round curves (trunks, pillars, rocks, towers). The ground never does: characters and their shadows are placed
  * on the flat one. Nor does a wall with something lying on it (a window, a sign), or a neighbour's corner halfway along an
  * edge. All of this fades in by degrees, so nothing flips between two shapes as the camera moves. */
 extern int g_smooth_scenery;
-extern int g_scene_shade;                 /* Graphics > Scenery shading (drawn by gl_render.c; needs the view from here) */
+extern int g_scene_shade;                 /* the same menu (drawn by gl_render.c; needs the view from here) */
 #define SMOOTH_MAX_LEVEL 5
 
 typedef struct { float eye[3], n[3], at[5], up[3]; int sent; } SmCorner;   /* at: colour (0..31), texel; sent: a normal came with it; up: the model's own up */

@@ -26,7 +26,7 @@ int g_touch_down, g_touch_x, g_touch_y;
 uint16_t g_fe_keys;
 int g_fe_touch, g_fe_tx, g_fe_ty;
 int g_fe_stick_x, g_fe_stick_y;
-int g_fe_rstick_x;
+int g_fe_rstick_x, g_fe_rstick_y;
 uint16_t g_fe_stick_keys;
 int g_analog_walk;
 
@@ -50,6 +50,7 @@ static int free_to_walk(void) {
     uint32_t p; memcpy(&p, &g_main_ram[FIELD_PTR], 4);
     return g_main_ram[WALK_FLAG] == 1 && p != 0;
 }
+int input_free(void) { return free_to_walk(); }
 #define WALK_X 128
 #define WALK_Y 100
 /* Where the game thinks the stylus went down (two words, x and y; -1 while

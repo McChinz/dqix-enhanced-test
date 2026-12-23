@@ -26,6 +26,8 @@ static double ms_now(void) { return 0; }
 #endif
 
 #include "smooth3d.h"
+#include "pivot.h"
+extern uint16_t g_keys_down;                                    /* frontend.h */
 typedef int32_t s32; typedef uint32_t u32; typedef int64_t s64; typedef uint64_t u64;
 typedef int16_t s16; typedef uint16_t u16; typedef uint8_t u8;
 
@@ -835,9 +837,13 @@ static void exec(uint8_t cmd, const u32* p) {
         else if (mtx_mode == 3) mtx_identity(m_tex);
         else { mtx_identity(m_pos); if (mtx_mode == 2) mtx_identity(m_vec); clip_dirty = 1; }
         break;
-    case 0x16: ON_MATRIX(mtx_load4x4, 1); break;
+    case 0x16: ON_MATRIX(mtx_load4x4, 1); if (mtx_mode == 0) pivot_apply(m_proj); break;       /* the right stick's lean (pivot.c) */
     case 0x17: ON_MATRIX(mtx_load4x3, 1); break;
-    case 0x18: ON_MATRIX(mtx_mult4x4, 1); break;
+    case 0x18: {
+        int flat = !m_proj[3] && !m_proj[7] && !m_proj[11];
+        ON_MATRIX(mtx_mult4x4, 1); if (mtx_mode == 0 && flat) pivot_apply(m_proj);
+        break;
+    }
     case 0x19: ON_MATRIX(mtx_mult4x3, 1); break;
     case 0x1A: ON_MATRIX(mtx_mult3x3, 1); break;
     case 0x1B: ON_MATRIX(mtx_scale, 0); break;                       /* scale never touches the vector matrix */
@@ -2032,6 +2038,7 @@ void gpu3d_vblank(void) {
         cur_pram = &pram[cur_bank ? POLY_MAX : 0];
         n_vtx = 0; n_poly = 0; n_opaque = 0;
         smooth_clear((int)cur_bank);
+        pivot_step((g_keys_down >> 8 & 1) - (g_keys_down >> 9 & 1));
         g_newobj_hide = 0;                                          /* (the last object's hiding ends with its frame: Battle Records draws Stella before the falling
                                                                      * snow's box tests, and she was left out with the last flakes of the frame before, #36) */
         flush_request = 0;

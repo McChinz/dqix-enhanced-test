@@ -52,6 +52,7 @@
 #include "text_hd.h"
 #include "smooth3d.h"
 #include "place.h"
+#include "pivot.h"
 #include "menu.h"
 #include "version.h"
 #include "session.h"
@@ -892,6 +893,8 @@ static void settings_load(void) {
         else if (!strcmp(key, "hd2d_lamps")) g_hd2d_lamps = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_air")) g_hd2d_motes = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_clouds")) g_hd2d_clouds = atoi(val) != 0;
+        else if (!strcmp(key, "camera_lean")) { g_pivot = atoi(val); if (g_pivot < 0 || g_pivot > 2) g_pivot = 0; }
+        else if (!strcmp(key, "camera_lean_flip")) g_pivot_flip = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_blur")) g_hd2d_blur = atoi(val) != 0;
         else if (!strcmp(key, "smooth_scenery")) g_smooth_scenery = atoi(val) != 0;
         else if (!strcmp(key, "scenery_shading")) g_scene_shade = atoi(val) != 0;
@@ -979,6 +982,7 @@ static void settings_save(void) {
     fprintf(f, "# enhanced above 1x: shadows, glows and light with soft edges as a smooth gradient: 0 or 1\n");
     fprintf(f, "smooth_models = %d\n", g_smooth_models != 0);
     fprintf(f, "hd2d_look = %d\n", g_hd2d);
+    fprintf(f, "camera_lean = %d\ncamera_lean_flip = %d\n", g_pivot, g_pivot_flip != 0);
     fprintf(f, "hd2d_blur = %d\n", g_hd2d_blur != 0);
     fprintf(f, "hd2d_lamps = %d\nhd2d_air = %d\nhd2d_clouds = %d\n", g_hd2d_lamps != 0, g_hd2d_motes != 0, g_hd2d_clouds != 0);
     fprintf(f, "smooth_scenery = %d\n", g_smooth_scenery != 0);
@@ -1420,7 +1424,7 @@ void frontend_init_here(int argc, char** argv) {
 static uint16_t key_bits(const Uint8* ks) { return controls_ds_keys(ks); }   /* Game > Controls (controls.c) */
 
 static uint16_t pad_bits(void) {
-    if (!g_pad) { g_fe_stick_x = g_fe_stick_y = g_fe_rstick_x = 0; g_fe_stick_keys = 0; return 0; }
+    if (!g_pad) { g_fe_stick_x = g_fe_stick_y = g_fe_rstick_x = g_fe_rstick_y = 0; g_fe_stick_keys = 0; return 0; }
     SDL_GameController* p = g_pad;
     uint16_t k = controls_ds_pad(p);                           /* the buttons: Game > Controls (by position by default, like a DS) */
     int lx = SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_LEFTX), ly = SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_LEFTY);
@@ -1429,6 +1433,7 @@ static uint16_t pad_bits(void) {
     if (ly < -16000) s |= 1 << 6; if (ly > 16000) s |= 1 << 7;
     g_fe_stick_x = lx; g_fe_stick_y = ly; g_fe_stick_keys = s;
     g_fe_rstick_x = SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_RIGHTX);
+    g_fe_rstick_y = SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_RIGHTY);
     return k;
 }
 
@@ -1758,7 +1763,7 @@ static void report_window_shot(int w, int h) {
  * is on screen, nothing personal (no names, addresses or Wi-Fi ID). */
 static void settings_save(void);
 static void report_display(const char* dir) {
-    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
+    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "camera_lean", "camera_lean_flip", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
         "single_screen", "small_screen_corner", "small_screen_size", "small_screen_hidden", "small_screen_opacity", "swap_screens",
         "second_window", "second_window_fullscreen", "walk_any_direction", "fullscreen", "dslite_filter", "lcd_colors", "pixel_grid",
         "motion_blur", "backlight", "screen_gap", "console", "integer_scaling", "actual_size" };
@@ -2729,6 +2734,8 @@ static void menu_sync(void) {
     menu_check(MI_SWAP, g_swap && !wide); menu_enable(MI_SWAP, !wide);
     for (int i = 0; i < 4; i++) { menu_check(MI_OPACITY1 + i, g_small_opacity == 100 - 25 * i); menu_enable(MI_OPACITY1 + i, g_gl); }
     menu_check(MI_ANALOG, g_analog_walk);
+    for (int i = 0; i < 3; i++) { menu_check(MI_PIVOT0 + i, g_pivot == i); menu_enable(MI_PIVOT0 + i, g_gl && !g_classic); }
+    menu_check(MI_PIVOT_FLIP, g_pivot_flip != 0); menu_enable(MI_PIVOT_FLIP, g_gl && !g_classic && g_pivot);
     {   int p = preset_current();                                 /* Presets: the one these settings match (none: changed by hand) */
         for (int i = MI_P_BASIC; i <= MI_P_CL_TWO; i++) menu_check(i, p == i);
         for (int i = MI_P_BASIC; i <= MI_P_DYN; i++) menu_enable(i, g_gl);
@@ -5251,6 +5258,11 @@ static void do_action(int id) {
 #endif
         break;
     case MI_ANALOG: g_analog_walk = !g_analog_walk; break;
+    case MI_PIVOT0: case MI_PIVOT1: case MI_PIVOT2:
+        g_pivot = id - MI_PIVOT0;
+        notice("Right stick leans the camera: %s", g_pivot == 2 ? "more" : g_pivot ? "slightly" : "off");
+        break;
+    case MI_PIVOT_FLIP: g_pivot_flip = !g_pivot_flip; notice("Leaning up and down: %s", g_pivot_flip ? "reversed" : "as usual"); break;
     case MI_P_BASIC: case MI_P_BASIC_DUAL: case MI_P_DYN: case MI_P_CL_STACKED: case MI_P_CL_SHOWDS:
     case MI_P_CL_SIDE: case MI_P_CL_CORNER: case MI_P_CL_TWO:
         preset_apply(id); relayout = 1; break;

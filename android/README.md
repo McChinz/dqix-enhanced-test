@@ -14,7 +14,13 @@ connected) is assumed; the touch screen is the DS's.
 The buttons go by their letters: A confirms, B goes back, as on the DS and the Retroid. For a controller with the Xbox
 order, change them in **Game > Controls**.
 
-**HD-2D look** (Graphics; full by default here) lights the whole 3D picture: sun and shadows, textures in relief, glow round
+Everything this version adds to the picture and the camera is in the menu under **Mods > McChinz Mods** (the name: `OUR_TAB` in
+`runtime/menu_items.c`).
+
+**Camera lean**: the right stick tilts the view up and down and swings it a little to the sides, round the hero, and it glides
+back when you let go. On slightly by default here; not in battles, menus or while playing with friends.
+
+**HD-2D look** (full by default here) lights the whole 3D picture: sun and shadows, textures in relief, glow round
 bright things, richer colours, and a miniature's blur in front of and behind the hero (with a switch of its own). It is worked out
 from the finished picture's depth, so everything the game draws in 3D gets it. Windows and text are left alone. It needs a 3D
 resolution of 2x or more. The picture behind the menu changes as you switch. The light is the game's own hour: golden in
@@ -23,14 +29,14 @@ is no sun: only what comes through the windows it can find in the walls. Flames,
 is near them; dust, leaves, fireflies and embers float about; clouds' shadows drift over the ground. Each of the three has a switch. If a place is taken for the wrong kind, say so in
 the same menu (kept in `places.txt`). The log says what it had to work with ("3D look").
 
-**Smooth models** (Graphics, on here by default) rounds the characters' and monsters' angular outlines while the game
+**Smooth models** (on here by default) rounds the characters' and monsters' angular outlines while the game
 runs. It adds no detail the models don't have, and leaves boxes and unlit scenery alone. Turn it off if something looks
 swollen or the game slows down.
 Blades, spear tips, horns and anything else that ends in a sharp point or edge keep their own shape.
 
 **Smooth scenery** does the same for trunks, pillars, rocks and towers. The ground stays flat, because characters are
 placed on it, and so does a wall with a window or sign on it. **Scenery shading** adds soft shade in corners and under things.
-Both are in Graphics, on here by default, and have switches of their own.
+Both are on here by default, and have switches of their own.
 
 **Water's Edition** ([Water130](https://github.com/Water130/Dragon-Quest-IX-Waters-Edition)): add the unpatched European
 ROM, download the mod's `.xdelta`, then **Apply a patch**. It becomes a second game in the list with a save of its own. The
