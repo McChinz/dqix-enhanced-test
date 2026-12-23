@@ -87,11 +87,13 @@ static int stick_walk(int* tx, int* ty) {
  * left = L, right = R, more often the further it is pushed, so a light push
  * turns the camera slowly. Only while the hero is free to walk (in menus and
  * battles L and R do other things); not while L or R is pressed itself. To
- * the game it is just L and R. */
+ * the game it is just L and R. The free camera (pivot.c) lifts the limits and adds up and down. */
+extern int g_freecam;
 #define CAM_DEAD 9000
 static uint32_t stick_camera(uint32_t keys) {
     static int acc;                                     /* presses owed, in 1/1000 */
     int x = g_fe_rstick_x, m = x < 0 ? -x : x;
+    if (g_freecam && m < 0.4 * abs(g_fe_rstick_y)) m = 0;              /* the free camera: up or down, not a little round as well */
     if (m < CAM_DEAD || !free_to_walk() || (keys & (3u << 8))) { acc = 0; return 0; }
     int duty = 250 + 750 * (m - CAM_DEAD) / (32767 - CAM_DEAD);   /* a quarter of the frames .. every frame */
     acc += duty;

@@ -1,91 +1,97 @@
-/* The right stick leans the camera: up and down tilt it, left and right swing it, a few degrees round the hero, and it
- * glides back when the stick is let go. The game knows nothing of it: the lean goes into the projection the scene is drawn
- * with, after the game's own camera, so where the hero walks and what a place allows stay as they are. (Left and right turn
- * the game's own camera too, as before: input.c stick_camera. This comes on top, and is all there is on the world map.)
- * The lean is the same for a whole list of polygons. Not in a session: the DS's box test answers for the view with the lean,
- * and every PC has to get the same answer. */
+/* The free camera. Round: the game's own camera, which L, R and the right stick turn (input.c stick_camera). It stops a
+ * little to each side; the two checks that stop it (one on the world map, one in towns and dungeons) are taken out while
+ * this is on: the known "turn the camera all the way round" code (cheats/codes/free-camera-rotation.txt), put in only
+ * where the ROM has exactly the instructions it is meant for, so walking, sprites and what is drawn all go by it.
+ * Up and down: the game has nothing of the kind, so the tilt goes into the projection the scene is drawn with, round the
+ * hero, after the game's camera. The game knows nothing of it. It stays where it is left; a battle or a scene with a camera
+ * of its own gets the game's view.
+ * Not in a session: the DS's box test answers for the tilted view, and every PC has to get the same answers. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nds.h"
 #include "pivot.h"
+#include "place.h"
 
 #ifdef DQIX_MOBILE
-int g_pivot = 1;
+int g_freecam = 1;
 #else
-int g_pivot = 0;
+int g_freecam = 0;
 #endif
-int g_pivot_flip;
+int g_freecam_flip;
 float g_pivot_dist;
 extern int g_fe_rstick_x, g_fe_rstick_y;
 int input_free(void);                     /* input.c: the hero is free to walk */
 int session_running(void);
 int gpu3d_camera(int32_t* pos, int32_t* proj);
-#define DEAD 7000.0f
+void research_taint(const char* why);
+#define DEAD 9000.0f
 #define DEG 0.01745329f
+#define LOWEST 13.0f                      /* degrees down from level: lower, and the camera is in the ground */
+#define HIGHEST 64.0f                     /* higher, and the people, who are flat pictures, look squashed */
 
-static float g_yaw, g_pitch, g_dist, g_up[3] = { 0, 1, 0 };   /* the lean now; the hero's distance, held while leaning; the world's up as the eye has it */
-static int g_sense = 4;                   /* which way the game turns for R: learned from watching it; 4: as good as sure of "looks right" */
+static float g_pitch, g_speed, g_up[3] = { 0, 1, 0 };          /* the tilt, how fast it moves; the world's up as the eye has it, by the game's camera */
+static int32_t g_base[16]; static int g_have_base;
 
-int pivot_on(void) { return fabsf(g_yaw) > 0.0004f || fabsf(g_pitch) > 0.0004f; }
+int pivot_on(void) { return fabsf(g_pitch) > 0.0004f; }
+void pivot_reset(void) { g_pitch = g_speed = 0; }
+const int32_t* pivot_base(void) { return g_have_base ? g_base : NULL; }
 
-/* v turned round the unit axis u */
-static void turn3(const float* v, const float* u, float a, float out[3]) {
-    float c = cosf(a), s = sinf(a), d = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) * (1 - c);
-    float x[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
-    for (int k = 0; k < 3; k++) out[k] = v[k] * c + x[k] * s + u[k] * d;
+/* The game's two limits, out or in. What is there decides (a snapshot may bring either). */
+static void limits(int off) {
+    static const uint32_t W[4][3] = { { 0x020A21E0u, 0, 0xE1A00000u }, { 0x020A21E8u, 0x11A08007u, 0xE1A00000u },
+                                      { 0x020A2358u, 0, 0xEA000002u }, { 0x020A23C8u, 0xB1A06000u, 0xE1A00000u } };
+    static uint32_t was[4];                                    /* (two of them have no published original: kept from the ROM as found) */
+    uint8_t* at[4]; uint32_t now[4];
+    for (int i = 0; i < 4; i++) { at[i] = g_main_ram + (usa_main(W[i][0]) - 0x02000000u); memcpy(&now[i], at[i], 4); }
+    int plain = now[1] == W[1][1] && now[3] == W[3][1], open = 1;
+    for (int i = 0; i < 4; i++) open &= now[i] == W[i][2];
+    if (plain) { was[0] = now[0]; was[2] = now[2]; was[1] = W[1][1]; was[3] = W[3][1]; }
+    if (off && plain) { for (int i = 0; i < 4; i++) memcpy(at[i], &W[i][2], 4); research_taint("the free camera was used"); }
+    else if (!off && open && was[1]) for (int i = 0; i < 4; i++) memcpy(at[i], &was[i], 4);
 }
-static float stick(int v) { float m = fabsf((float)v); if (m < DEAD) return 0; m = (m - DEAD) / (32767 - DEAD); if (m > 1) m = 1; return v < 0 ? -m : m; }
 
-void pivot_step(int turn) {
-    static uint64_t was; static float side[3]; static int have;
+void pivot_step(void) {
+    static uint64_t was;
     uint64_t gone = g_frame - was; was = g_frame;
     if (gone > 8) gone = 8;
-    int32_t m[16], p[16];
+    int32_t m[16], p[16]; static float held;                   /* how steeply the game's camera looked when the hero was last free */
+    int on = g_freecam && !session_running();
+    limits(on);
     if (gpu3d_camera(m, p)) {
-        float x[3], u[3], lx = 0, lu = 0;
-        for (int k = 0; k < 3; k++) { x[k] = (float)m[k]; u[k] = (float)m[4 + k]; lx += x[k] * x[k]; lu += u[k] * u[k]; }
-        if (lx > 0 && lu > 0) {
-            lx = sqrtf(lx); lu = sqrtf(lu);
-            for (int k = 0; k < 3; k++) { x[k] /= lx; u[k] /= lu; }
-            if (u[1] > 0.1f) memcpy(g_up, u, sizeof u);
-            /* the way the game's camera goes round for R and L, seen while it does: the swing must go with it, not against it */
-            float a = u[0] * (side[1] * x[2] - side[2] * x[1]) + u[1] * (side[2] * x[0] - side[0] * x[2]) + u[2] * (side[0] * x[1] - side[1] * x[0]);
-            if (have && turn && fabsf(a) > 0.004f && fabsf(a) < 0.15f) { g_sense += a * (float)turn > 0 ? 1 : -1; if (g_sense > 12) g_sense = 12; if (g_sense < -12) g_sense = -12; }
-            memcpy(side, x, sizeof x); have = 1;
-        }
+        float u[3], l = 0;
+        for (int k = 0; k < 3; k++) { u[k] = (float)m[4 + k]; l += u[k] * u[k]; }
+        if (l > 0) { l = sqrtf(l); if (u[1] / l > 0.1f) for (int k = 0; k < 3; k++) g_up[k] = u[k] / l; }
     }
-    static int test = -1; static float tx, ty;
-    if (test < 0) { const char* e = getenv("DQIX_PIVOT"); test = e && sscanf(e, "%f,%f", &tx, &ty) == 2; }     /* tests: the stick held there, -1 to 1 */
-    float sx = 0, sy = 0;
-    if (g_pivot && !session_running() && (test || input_free())) { sx = test ? tx : stick(g_fe_rstick_x); sy = test ? ty : stick(g_fe_rstick_y); }
-    if (g_pivot_flip) sy = -sy;
-    float yaw = sx * (g_pivot == 2 ? 14 : 7) * DEG * (g_sense >= 0 ? 1.0f : -1.0f), pitch = sy * (g_pivot == 2 ? 18 : 9) * DEG;   /* stick up (negative): lower, looking up */
-    /* never level with the ground, nor straight down: the game draws nothing there */
-    float now = asinf(fminf(1, fmaxf(-1, g_up[2])));           /* how steeply the game looks down */
-    float low = fminf(0, 14 * DEG - now), high = fmaxf(0, 78 * DEG - now);
-    if (pitch < low) pitch = low;
-    if (pitch > high) pitch = high;
-    float k = 1 - powf(0.90f, (float)gone);
-    g_yaw += (yaw - g_yaw) * k; g_pitch += (pitch - g_pitch) * k;
-    if (!sx && fabsf(g_yaw) < 0.0006f) g_yaw = 0;
-    if (!sy && fabsf(g_pitch) < 0.0006f) g_pitch = 0;
-    if (!pivot_on() || !(g_dist > 0)) g_dist = g_pivot_dist;    /* (steady while it leans, or the lean would move what it is measured by) */
+    static int test = -1; static float ty;
+    if (test < 0) { const char* e = getenv("DQIX_PIVOT"); test = e && sscanf(e, "%f", &ty) == 1; }      /* tests: tilted by so many degrees */
+    if (test) { g_pitch = ty * DEG; return; }
+    int walks = input_free(); float want = 0, now = asinf(fminf(1, fmaxf(-1, g_up[2])));
+    if (on && walks) {
+        float y = (float)g_fe_rstick_y, a = fabsf(y);
+        if (a >= DEAD && a > 0.4f * fabsf((float)g_fe_rstick_x)) { want = fminf(1, (a - DEAD) / (32767 - DEAD)); if (y < 0) want = -want; }   /* (a push to the side doesn't tilt) */
+        if (g_freecam_flip) want = -want;
+        held = now;
+    }
+    /* talking or in a menu it stays; a battle, or a scene that moves the camera itself, gets the game's view back */
+    int stay = on && (walks || (!place_now()->battle && fabsf(now - held) < 0.03f));
+    if (!stay) { g_speed = 0; g_pitch *= powf(0.88f, (float)gone); if (!pivot_on()) g_pitch = 0; return; }
+    g_speed += (want * 1.1f * DEG - g_speed) * (1 - powf(0.80f, (float)gone));   /* up to 66 degrees a second, eased */
+    if (!want && fabsf(g_speed) < 0.02f * DEG) g_speed = 0;
+    g_pitch += g_speed * (float)gone;                           /* stick up: lower, looking up */
+    float low = fminf(0, LOWEST * DEG - now), high = fmaxf(0, HIGHEST * DEG - now);
+    if (g_pitch < low) g_pitch = low;
+    if (g_pitch > high) g_pitch = high;
 }
 
 void pivot_apply(int32_t proj[16]) {
-    float pw = -(float)proj[11] / 4096, py = (float)proj[5] / 4096;
-    if (!pivot_on() || !(g_dist > 0) || !(pw > 0.01f) || !(py > 0.01f)) return;      /* (only a view in perspective, down the eye's -z) */
-    float d = g_dist / pw, c[3] = { 0, -0.083f * g_dist / py, -d };                  /* the hero, as the eye has him */
-    static const float X[3] = { 1, 0, 0 };
-    double q[4][3], r[16];
-    for (int i = 0; i < 3; i++) {
-        float e[3] = { i == 0, i == 1, i == 2 }, a[3], b[3];
-        turn3(e, g_up, g_yaw, a); turn3(a, X, g_pitch, b);
-        for (int k = 0; k < 3; k++) q[i][k] = b[k];
-    }
-    for (int k = 0; k < 3; k++) q[3][k] = c[k] - (c[0] * q[0][k] + c[1] * q[1][k] + c[2] * q[2][k]);
+    float pw = -(float)proj[11] / 4096, py = (float)proj[5] / 4096, d = g_pivot_dist;
+    if (!(pw > 0.01f) || !(py > 0.01f)) return;                 /* (only a view in perspective, down the eye's -z) */
+    memcpy(g_base, proj, sizeof g_base); g_have_base = 1;
+    if (!pivot_on() || !(d > 0)) return;
+    float cy = -0.083f * d * pw / py, c = cosf(g_pitch), s = sinf(g_pitch);      /* the hero, as the eye has him: (0, cy, -d) */
+    double q[4][3] = { { 1, 0, 0 }, { 0, c, s }, { 0, -s, c }, { 0, cy - (cy * c + d * s), -d - (cy * s - d * c) } }, r[16];
     for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++)
         r[4 * i + k] = q[i][0] * proj[k] + q[i][1] * proj[4 + k] + q[i][2] * proj[8 + k] + (i == 3 ? proj[12 + k] : 0);
     for (int i = 0; i < 16; i++) proj[i] = (int32_t)lrint(r[i]);

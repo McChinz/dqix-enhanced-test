@@ -47,6 +47,7 @@ typedef struct { float c[3], size, col[3]; int flame; } SmLamp;     /* in the ey
 extern int (*smooth_fire_name)(uint32_t param);
 int smooth_lamps(int bank, SmLamp* out, int max, float biggest);
 void smooth_pos(int bank, int id, const int32_t m[16]);       /* the position matrix it is drawn with */
+float smooth_hero(int bank, const int32_t proj[16]);          /* how far the hero is: the middle of the game's own view (its projection), cel-shaded models first; 0: nothing there */
 int smooth_camera(int bank, float m[12]);                     /* the camera, from what most of the scenery is drawn with: eye = x * m[0..2] + y * m[3..5] + z * m[6..8] + m[9..11] */
 int smooth_view(int bank, float m[16], float vp[4]);   /* the projection most of the picture uses; 0: none in perspective */
 #define SMOOTH_MAX_VTX (2 * 3 * SMOOTH_MAX_LEVEL * SMOOTH_MAX_LEVEL)

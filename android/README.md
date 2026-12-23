@@ -17,8 +17,9 @@ order, change them in **Game > Controls**.
 Everything this version adds to the picture and the camera is in the menu under **Mods > McChinz Mods** (the name: `OUR_TAB` in
 `runtime/menu_items.c`).
 
-**Camera lean**: the right stick tilts the view up and down and swings it a little to the sides, round the hero, and it glides
-back when you let go. On slightly by default here; not in battles, menus or while playing with friends.
+**Free camera**: the right stick takes the camera all the way round the hero, and up and down; it stays where you leave it.
+Going round is the game's own camera with its limits lifted, so walking goes by it. Battles and scenes keep the game's view, and
+it is off while playing with friends. On by default here.
 
 **HD-2D look** (full by default here) lights the whole 3D picture: sun and shadows, textures in relief, glow round
 bright things, richer colours, and a miniature's blur in front of and behind the hero (with a switch of its own). It is worked out

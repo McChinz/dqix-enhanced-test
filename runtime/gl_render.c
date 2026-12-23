@@ -1904,9 +1904,11 @@ static void gl_render_(const Frame3D* f) {
     int persp = view_of(f, &vw, li);
     float *zw = vw.zw, *xy = vw.xy, *sun = vw.sun;
     int hd = persp && g_scale >= 2 ? g_hd2d : 0, shade = persp && g_scale >= 2 && (g_scene_shade || hd);
-    float focus = persp ? focus_of(f) : 0;
-    g_pivot_dist = focus;                                       /* what the right stick's lean goes round */
-    if (!hd) focus = 0;
+    float focus = hd ? focus_of(f) : 0;
+    if (g_freecam && pivot_base()) {                            /* what the free camera goes round */
+        float d = smooth_hero(f->sm_bank, pivot_base());
+        if (d > 0) g_pivot_dist = g_pivot_dist > 0 && d < g_pivot_dist * 2 && d > g_pivot_dist / 2 ? g_pivot_dist + (d - g_pivot_dist) * 0.12f : d;
+    }
     float wc[MAX_WINDOWS][4], wh[MAX_WINDOWS][3], wv[MAX_WINDOWS][3], wn[MAX_WINDOWS][3], wb[MAX_WINDOWS][3]; int nwin = 0;
     if (hd && place->inside) {                                   /* the room's windows */
         SmWindow sw[MAX_WINDOWS]; float me[3], mid[3];

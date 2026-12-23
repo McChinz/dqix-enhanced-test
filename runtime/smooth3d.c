@@ -269,6 +269,21 @@ int smooth_camera(int bank, float m[12]) {
     memcpy(was, got, sizeof was); memcpy(m, got, sizeof got); have = 1;
     return 1;
 }
+float smooth_hero(int bank, const int32_t P[16]) {
+    const Bank* b = &g_bank[bank & 1]; double s = 0, n = 0;
+    for (int i = 0; i < b->n; i++) {
+        const Pol* p = &b->p[i];
+        if (!p->persp || !p->seen) continue;
+        float c[3] = { 0, 0, 0 };
+        for (int k = 0; k < p->nv; k++) for (int j = 0; j < 3; j++) c[j] += p->eye[k][j] / (float)p->nv;
+        float w = (c[2] * (float)P[11] + (float)P[15]) / 4096;
+        if (!(w > 0.01f) || !(c[2] < 0)) continue;
+        float x = c[0] * (float)P[0] / 4096 / w * 128, y = c[1] * (float)P[5] / 4096 / w * 96 + 8;       /* from the hero's place, in DS pixels */
+        double k = exp(-(double)(x * x + y * y) / (2 * 22 * 22)) * (p->mode == 2 ? 6 : 1);
+        s += k / -c[2]; n += k;
+    }
+    return n > 1e-3 ? (float)(n / s) : 0;
+}
 typedef struct { uint32_t key; float col[3]; uint8_t used, kind; int next, wait; } Fire;   /* kind: 1 a lamp, 2 a flame */
 #define FIRES 1024
 static Fire g_fire[FIRES]; static int g_nfire, g_fturn;
