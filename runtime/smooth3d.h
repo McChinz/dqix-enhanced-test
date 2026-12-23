@@ -36,6 +36,12 @@ int smooth_is_scene(int bank, int id);     /* seen in perspective, and not cel-s
 void smooth_redo(int bank);               /* a setting changed: work the list out again */
 void smooth_stats(int bank, int out[6]);  /* noted, in perspective, curving as scenery, as models, cel-shaded, projections (the log) */
 int smooth_up(int bank, float up[3]);     /* which way is up in the scene (the most common one), in the eye's space */
+/* The windows of a room (the HD-2D look's light indoors): bright panes in or on its walls, found from the textures. */
+typedef struct { float c[3], h[3], v[3], w; } SmWindow;      /* in the eye's space: the middle, half its width, half its height; w: 0 to 1, how much of it is in yet */
+extern void (*smooth_texel)(uint32_t param, uint32_t pal, int s, int t, uint16_t* color, uint8_t* alpha);
+extern int (*smooth_window_name)(uint32_t param);            /* a texture that is called a window */
+void smooth_tex(int bank, int id, uint32_t param, uint32_t pal);
+int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh);   /* middle: of the room; fresh: a new place, forget the old ones */
 int smooth_view(int bank, float m[16], float vp[4]);   /* the projection most of the picture uses; 0: none in perspective */
 #define SMOOTH_MAX_VTX (2 * 3 * SMOOTH_MAX_LEVEL * SMOOTH_MAX_LEVEL)
 int smooth_polygon(int bank, int id, int level, float half_w, float side, SmVtx* out);

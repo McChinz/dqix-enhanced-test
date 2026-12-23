@@ -421,6 +421,7 @@ static void submit_polygon(void) {
         SmCorner sc[4]; int sn = (poly_mode & 1) ? 4 : 3;
         for (int i = 0; i < sn; i++) sc[i] = tmp_sm[i];
         sm_id = smooth_note((int)cur_bank, sc, sn, cur_poly_attr, m_proj, viewport);
+        if (sm_id) smooth_tex((int)cur_bank, sm_id, tex_param, tex_pal);
     }
     Vtx cv[10];
     Vtx* reused[2] = { 0, 0 };
@@ -1944,6 +1945,9 @@ static void gl_frame(void) {
     g_renderer3d->render(&f);
     g_3d_have_frame = 1;
 }
+
+/* One texel, for a look at what a texture shows (smooth3d.c: windows). */
+void gpu3d_texel(uint32_t param, uint32_t pal, int s, int t, uint16_t* color, uint8_t* alpha) { texture_lookup(param, pal, s, t, color, alpha); }
 
 /* The picture on the screen again, with other settings (the menu holds the game still). */
 void gpu3d_redraw(void) {

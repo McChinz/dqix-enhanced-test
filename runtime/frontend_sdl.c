@@ -51,6 +51,7 @@
 #define DISCORD_INVITE "https://discord.gg/CczgRv36NK"                   /* the players' Discord server (Help > Join the Discord) */
 #include "text_hd.h"
 #include "smooth3d.h"
+#include "place.h"
 #include "menu.h"
 #include "version.h"
 #include "session.h"
@@ -2689,6 +2690,7 @@ static void menu_sync(void) {
     menu_check(MI_EIREVEAL, enemy_info_reveal_all());
     for (int i = MI_CH_FIRST; i <= MI_CH_LAST; i++) { menu_check(i, cheats_checked(i)); menu_enable(i, cheats_available() || i == MI_CH_HELP); }
     for (int i = 0; i < 3; i++) { menu_check(MI_HD2D0 + i, g_hd2d == i); menu_enable(MI_HD2D0 + i, g_gl && !g_classic); }
+    for (int i = 0; i < 3; i++) { menu_check(MI_PLACE0 + i, place_override() == i); menu_enable(MI_PLACE0 + i, g_gl && !g_classic && g_hd2d); }
     menu_check(MI_HD2D_BLUR, g_hd2d_blur != 0); menu_enable(MI_HD2D_BLUR, g_gl && !g_classic && g_hd2d);
     menu_check(MI_SMOOTH_SCENERY, g_smooth_scenery != 0); menu_enable(MI_SMOOTH_SCENERY, g_gl && !g_classic);
     menu_check(MI_SCENE_SHADE, g_scene_shade != 0); menu_enable(MI_SCENE_SHADE, g_gl && !g_classic);
@@ -5104,6 +5106,10 @@ static void do_action(int id) {
     case MI_HD2D0: case MI_HD2D1: case MI_HD2D2:
         g_hd2d = id - MI_HD2D0;
         notice("HD-2D look: %s%s", g_hd2d == 2 ? "full" : g_hd2d ? "soft" : "off", g_hd2d && g_scale3d < 2 && !g_res_auto ? " - shows at 2x and above" : "");
+        break;
+    case MI_PLACE0: case MI_PLACE1: case MI_PLACE2:
+        place_set_override(id - MI_PLACE0);
+        notice("Light here: %s", id == MI_PLACE0 ? "automatic" : id == MI_PLACE1 ? "as outdoors, from now on" : "as indoors, from now on");
         break;
     case MI_HD2D_BLUR:
         g_hd2d_blur = !g_hd2d_blur;

@@ -24,6 +24,8 @@
 #include "text_hd.h"
 #include "text_hd_glyphs.h"
 #include "smooth3d.h"
+#include "place.h"
+void gpu3d_texel(uint32_t param, uint32_t pal, int s, int t, uint16_t* color, uint8_t* alpha);
 
 /* ---------------------------------------------------------------- GL functions */
 #define GL_FUNCS(X) \
@@ -83,6 +85,7 @@
     X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, glUniform1fv, (GLint, GLsizei, const GLfloat*)) \
     X(void, glUniform3fv, (GLint, GLsizei, const GLfloat*)) \
+    X(void, glUniform4fv, (GLint, GLsizei, const GLfloat*)) \
     X(void, glUniform2fv, (GLint, GLsizei, const GLfloat*)) \
     X(void, glGenVertexArrays, (GLsizei, GLuint*)) \
     X(void, glBindVertexArray, (GLuint)) \
@@ -205,29 +208,32 @@ static const char* FS_POST =
     "uniform int u_fog; uniform int u_fog_alpha_only; uniform vec4 u_fogcol; uniform float u_fogtab[32];\n"
     "uniform int u_fogoff; uniform int u_fogshift; uniform int u_wbuf;\n"
     "uniform sampler2D u_ao; uniform int u_shade; uniform float u_hd;\n"
+    "uniform vec3 u_cshade, u_clit, u_cbeam; uniform vec4 u_how; uniform int u_inside;\n"   /* how: the shadows' depth, the relief's, and where it is lit from (x) */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
     "  vec4 c = texelFetch(u_color, p, 0); vec4 at = texelFetch(u_attr, p, 0);\n"
     /* scenery shading: the 4x4 pattern averaged away, without reaching over to something nearer or farther */
     "  if (u_shade != 0 && at.a > (u_hd > 0.0 ? 0.7 : 0.9)) {\n"
-    "    ivec2 h = p / 2, hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, w = 0.0; vec3 s = vec3(0.0);\n"
+    "    ivec2 h = p / 2, hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, w = 0.0; vec4 s = vec4(0.0);\n"
     "    float slope = fwidth(d0) * 6.0 + 1e-6 + (1.0 - d0) * (u_wbuf != 0 ? 0.0 : 0.02) + (u_wbuf != 0 ? d0 * 0.02 : 0.0);\n"
     "    for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {\n"
     "      ivec2 q = clamp(h + ivec2(x, y), ivec2(0), hs - 1);\n"
     "      float k = max(1.0 - abs(texelFetch(u_depth, min(q * 2, fs - 1), 0).r - d0) / slope, 0.0) + 1e-4;\n"
-    "      s += texelFetch(u_ao, q, 0).rgb * k; w += k; }\n"
+    "      s += texelFetch(u_ao, q, 0) * k; w += k; }\n"
     "    s /= w; float me = at.a > 0.9 ? 1.0 : 0.45;\n"
     "    c.rgb *= mix(1.0, s.r, me);\n"
     "    if (u_hd > 0.0) {\n"
     /* the HD-2D look's sun: warm where it reaches, cool where not; and the textures in relief, lit from the same side */
-    "      float lit = clamp(s.b * 2.0 - 1.0, 0.0, 1.0); lit = smoothstep(-0.05, 0.7, lit) * s.g;\n"
-    "      vec3 sun = mix(vec3(0.62, 0.68, 0.84), vec3(1.15, 1.09, 0.97), lit);\n"
+    "      float lit = clamp(s.b * 2.0 - 1.0, 0.0, 1.0); lit = smoothstep(-0.05, 0.7, lit) * mix(1.0, s.g, u_how.x);\n"
+    "      if (u_inside != 0) lit = s.b * mix(0.45, 1.0, s.g);\n"
+    "      vec3 sun = mix(u_cshade, u_clit, lit);\n"
     "      float own = dot(c.rgb, vec3(0.299, 0.587, 0.114)); sun = mix(sun, max(sun, vec3(1.0)), smoothstep(0.78, 0.92, own));\n"   /* what is nearly white glows by itself: lit windows, lamps */
     "      c.rgb *= mix(vec3(1.0), sun, u_hd * me);\n"
-    "      if (at.a > 0.9) { ivec2 q = clamp(p + ivec2(-1, 1) * max(u_scale * 5 / 8, 1), ivec2(0), fs - 1);\n"
+    "      if (at.a > 0.9) { ivec2 q = clamp(p + ivec2(u_how.z < 0.0 ? -1 : u_how.z > 0.0 ? 1 : 0, 1) * max(u_scale * 5 / 8, 1), ivec2(0), fs - 1);\n"
     "        if (texelFetch(u_attr, q, 0).a > 0.9 && abs(texelFetch(u_depth, q, 0).r - d0) < slope * 2.0) {\n"
     "          vec3 l3 = vec3(0.299, 0.587, 0.114); float up = dot(texelFetch(u_color, p, 0).rgb - texelFetch(u_color, q, 0).rgb, l3);\n"
-    "          c.rgb *= 1.0 + clamp(up * 1.3, -0.22, 0.22) * u_hd; } }\n"
+    "          c.rgb *= 1.0 + clamp(up * 1.3, -0.22, 0.22) * u_hd * u_how.y; } }\n"
+    "      c.rgb += u_cbeam * s.a * (u_inside != 0 ? 0.30 : 1.0) * u_hd * (1.0 - c.rgb * 0.7);\n"
     "      c.rgb = min(c.rgb, vec3(1.0));\n"
     "    }\n"
     "  }\n"
@@ -295,13 +301,15 @@ static const char* FS_AO =
     "#version 330 core\n"
     "in vec2 v_uv; out vec4 o_color;\n"
     "uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform float u_px;\n"
-    "uniform vec2 u_zw; uniform vec2 u_xy; uniform vec4 u_sun;\n"    /* z = zw.x * w + zw.y; x, y = ndc * w * xy; sun: towards it (x right, y up, z away), w 1: wanted */
+    "uniform vec2 u_zw; uniform vec2 u_xy; uniform vec4 u_sun; uniform float u_rim;\n"
+    "uniform int u_inside, u_nwin; uniform vec4 u_wc[6]; uniform vec3 u_wh[6], u_wv[6], u_wn[6], u_wb[6];\n"   /* a room's windows: middle and strength, half width, half height, into the room, their light's way */
+    /* z = zw.x * w + zw.y; x, y = ndc * w * xy; sun: towards it (x right, y up, z away), w 1: wanted */
     "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (u_wbuf != 0) return d * 4096.0;\n"
     "  float k = d * 2.0 - 1.0 - u_zw.x; return u_zw.y / (abs(k) < 1e-7 ? -1e-7 : k); }\n"
     "vec3 at(ivec2 q, vec2 sz) { float w = dist(q); vec2 n = (vec2(q) + 0.5) / sz * 2.0 - 1.0; return vec3(n * u_xy * w, w); }\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy) * 2, isz = textureSize(u_depth, 0); vec2 sz = vec2(isz); p = min(p, isz - 1);\n"
-    "  vec4 a = texelFetch(u_attr, p, 0); o_color = vec4(1.0, 1.0, 0.75, 1.0);\n"
+    "  vec4 a = texelFetch(u_attr, p, 0); o_color = vec4(1.0, 1.0, 0.75, 0.0);\n"
     "  if (a.a < (u_sun.w > 0.5 ? 0.7 : 0.9) || texelFetch(u_depth, p, 0).r >= 0.99999) return;\n"
     "  vec3 c = at(p, sz);\n"
     "  if (!(c.z > 0.0)) return;\n"
@@ -323,11 +331,37 @@ static const char* FS_AO =
     "  }\n"
     "  o_color.r = clamp(1.0 - occ / 12.0 * 2.6, 0.45, 1.0);\n"
     "  if (u_sun.w < 0.5) return;\n"
-    "  float face = dot(n, u_sun.xyz); o_color.b = face * 0.5 + 0.5;\n"
+    /* a room: light only from its windows. Each throws its own shape on the floor and the walls, softer the farther it goes, and
+     * a little light around; and its beams show in the air between here and the eye */
+    "  vec3 sun = u_sun.xyz;\n"
+    "  if (u_inside != 0) {\n"
+    "    float sum = 0.0, most = 0.0, air = 0.0; sun = vec3(0.0);\n"
+    "    for (int i = 0; i < u_nwin; i++) {\n"
+    "      vec3 d = c - u_wc[i].xyz, h = u_wh[i], v = u_wv[i], b = u_wb[i]; float hh = dot(h, h), vv = dot(v, v), size = sqrt(sqrt(hh * vv)), bn = dot(b, u_wn[i]);\n"
+    "      float t = dot(d, u_wn[i]) / bn;\n"
+    "      if (t > size * 0.02) {\n"
+    "        vec3 q = d - b * t; float e = min(0.06 + 0.05 * t / size, 0.6);\n"
+    "        float m = (1.0 - smoothstep(1.0 - e, 1.0 + e, abs(dot(q, h) / hh))) * (1.0 - smoothstep(1.0 - e, 1.0 + e, abs(dot(q, v) / vv)));\n"
+    "        m *= smoothstep(0.0, 0.35, -dot(n, b)) * exp(-t / (size * 14.0)) * u_wc[i].w;\n"
+    "        if (m > most) { most = m; sun = -b; }\n"
+    "        sum += m;\n"
+    "        float far = dot(d, d); vec3 to = -d / sqrt(far + 1e-9);\n"
+    "        sum += 0.80 * u_wc[i].w * max(dot(n, to) * 0.8 + 0.2, 0.0) * max(-dot(u_wn[i], to), 0.0) * size * size * 5.0 / (far + size * size * 5.0);\n"
+    "      }\n"
+    "      for (int k = 0; k < 10; k++) {\n"
+    "        vec3 s = c * (0.55 + 0.45 * (float(k) + turn) / 10.0) - u_wc[i].xyz; float ts = dot(s, u_wn[i]) / bn; if (ts <= 0.0) continue;\n"
+    "        vec3 q = s - b * ts; air += (1.0 - smoothstep(0.7, 1.15, abs(dot(q, h) / hh))) * (1.0 - smoothstep(0.7, 1.15, abs(dot(q, v) / vv))) * exp(-ts / (size * 7.0)) * u_wc[i].w / 10.0;\n"
+    "      }\n"
+    "    }\n"
+    "    o_color.b = clamp(sum * 0.8, 0.0, 1.0); o_color.a = clamp(air * 1.9, 0.0, 1.0);\n"
+    "    if (most < 0.03) return;\n"
+    "  }\n"
+    "  float face = dot(n, sun); if (u_inside == 0) { o_color.b = face * 0.5 + 0.5;\n"
+    "    float gl = 1.0 - abs(dot(n, normalize(c))); o_color.a = u_rim * gl * gl * gl * smoothstep(-0.2, 0.5, dot(n, vec3(sun.xy, 0.0))); }\n"
     "  if (face <= 0.02) return;\n"
     "  float len = R * 3.5; vec3 o = c + n * R * 0.06;\n"
     "  for (int i = 0; i < 16; i++) {\n"
-    "    float t = (float(i) + 0.3 + turn) / 16.0; vec3 v = o + u_sun.xyz * len * t; if (v.z <= 0.0) break;\n"
+    "    float t = (float(i) + 0.3 + turn) / 16.0; vec3 v = o + sun * len * t; if (v.z <= 0.0) break;\n"
     "    vec2 s = (v.xy / (u_xy * v.z) * 0.5 + 0.5) * sz; ivec2 q = ivec2(floor(s));\n"
     "    if (q.x < 0 || q.y < 0 || q.x >= isz.x || q.y >= isz.y) break;\n"
     "    if (texelFetch(u_attr, q, 0).a < 0.7) continue;\n"
@@ -335,6 +369,24 @@ static const char* FS_AO =
     "    if (gap > R * 0.05 && gap < len * 0.45) { o_color.g = smoothstep(0.55, 1.0, t); break; }\n"
     "  }\n"
     "}\n";
+
+/* What the light is like (light_now): one of a few, or on the way from one to the next. */
+typedef struct {
+    float shade[3], lit[3], beam[3];        /* where it doesn't reach, where it does; a beam of it in the air (a room), an edge of it (the moon) */
+    float side, high, front;                /* where it comes from: -1 left, 1 right; how high; how far on the player's side */
+    float shadow, relief, edge;             /* how dark its shadows, how deep the textures, how much light along the edges */
+    float sat, glow, vignette, low[3], high_c[3];   /* the finished picture: colours, glow, corners, the tints of dark and bright */
+} Light;
+static const Light LIGHTS[5] = {
+    /* night: the moon, from the right: silver on blue, soft shadows, pale colours; lamps and windows glow against it */
+    { { 0.56f, 0.66f, 0.96f }, { 0.92f, 1.06f, 1.30f }, { 0.55f, 0.72f, 1.0f }, 0.55f, 0.85f, 0.30f, 0.65f, 0.75f, 0.55f, 0.80f, 1.05f, 0.95f, { 0.88f, 0.96f, 1.16f }, { 1.02f, 1.02f, 1.02f } },
+    { { 0.66f, 0.66f, 0.84f }, { 1.18f, 1.06f, 0.90f }, { 0, 0, 0 }, -0.70f, 0.60f, 0.42f, 1, 1.05f, 0, 1.02f, 0.65f, 0.55f, { 0.97f, 0.96f, 1.05f }, { 1.06f, 1.01f, 0.93f } },   /* morning */
+    { { 0.62f, 0.68f, 0.84f }, { 1.15f, 1.09f, 0.97f }, { 0, 0, 0 }, -0.50f, 0.80f, 0.42f, 1, 1, 0, 1.05f, 0.60f, 0.55f, { 0.95f, 0.97f, 1.06f }, { 1.05f, 1.01f, 0.94f } },   /* day */
+    { { 0.60f, 0.54f, 0.74f }, { 1.26f, 0.98f, 0.72f }, { 0, 0, 0 }, -0.85f, 0.48f, 0.42f, 1, 1.1f, 0, 1.08f, 0.80f, 0.70f, { 0.98f, 0.93f, 1.05f }, { 1.08f, 0.99f, 0.88f } },   /* evening: low, orange */
+    /* inside: no sun at all; the windows' light is set by the hour (light_now) */
+    { { 0.74f, 0.74f, 0.82f }, { 1.22f, 1.14f, 0.98f }, { 1.0f, 0.92f, 0.72f }, 0, 1, 0, 1, 0.45f, 0, 1.0f, 0.85f, 0.75f, { 0.97f, 0.97f, 1.02f }, { 1.05f, 1.01f, 0.95f } },
+};
+#define MAX_WINDOWS 6
 
 /* The HD-2D look, after the outlines and the fog: glow round bright things, a miniature's blur in front of and behind the
  * hero, richer colours. Its blurs work at a quarter of the size; flat things (windows, letters) take no part in them. */
@@ -358,6 +410,7 @@ static const char* FS_HD =
     "in vec2 v_uv; out vec4 o_color;\n"
     "uniform sampler2D u_src; uniform sampler2D u_attr; uniform sampler2D u_depth; uniform sampler2D u_soft; uniform sampler2D u_glow;\n"
     "uniform int u_wbuf; uniform vec2 u_zw; uniform float u_focus; uniform float u_blur; uniform float u_amount;\n"
+    "uniform vec3 u_grade, u_tlow, u_thigh;\n"         /* grade: colours, glow, corners */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy); vec4 c = texelFetch(u_src, p, 0); float k = texelFetch(u_attr, p, 0).a;\n"
     "  o_color = c; if (c.a <= 0.0 || (k > 0.5 && k < 0.7)) return;\n"
@@ -370,11 +423,11 @@ static const char* FS_HD =
     "  float coc = clamp(smoothstep(0.12, 0.62, off) + band * 0.45, 0.0, 1.0) * u_blur;\n"
     "  vec4 s = texture(u_soft, v_uv); vec3 x = c.rgb;\n"
     "  if (s.a > 0.05) x = mix(x, s.rgb / s.a, coc);\n"
-    "  vec3 y = x + texture(u_glow, v_uv).rgb * 0.60 * (1.0 - x * 0.6);\n"
-    "  float l = dot(y, vec3(0.299, 0.587, 0.114)); y = mix(vec3(l), y, 1.05);\n"
+    "  vec3 y = x + texture(u_glow, v_uv).rgb * u_grade.y * (1.0 - x * 0.6);\n"
+    "  float l = dot(y, vec3(0.299, 0.587, 0.114)); y = mix(vec3(l), y, u_grade.x);\n"
     "  y = clamp(y, 0.0, 1.0); y = mix(y, y * y * (3.0 - 2.0 * y), 0.35);\n"
-    "  y *= mix(vec3(0.95, 0.97, 1.06), vec3(1.05, 1.01, 0.94), l);\n"         /* shadows cool, lights warm */
-    "  vec2 e = v_uv - 0.5; y *= 1.0 - dot(e, e) * 0.55;\n"
+    "  y *= mix(u_tlow, u_thigh, l);\n"         /* shadows cool, lights warm */
+    "  vec2 e = v_uv - 0.5; y *= 1.0 - dot(e, e) * u_grade.z;\n"
     "  o_color = vec4(clamp(mix(x, y, u_amount), 0.0, 1.0), c.a);\n"
     "}\n";
 
@@ -1499,9 +1552,45 @@ static float gl_outline_width(void) {
     if (g_scale < 2) return 0;
     return g_gl_outline == 1 ? fmaxf(1.0f, (float)g_scale * 0.5f) : g_gl_outline == 2 ? fmaxf(1.5f, (float)g_scale * 0.75f) : 0.0f;
 }
+/* The light for where the player is and the hour there. It eases from one to the next; when it has to come from another side
+ * (the sun gives way to the moon) it goes out in between, so shadows don't sweep across. Another place: at once. */
+static const Light* light_now(int* fresh) {
+    static Light now; static int was = -1; static char map[8]; static float dip = 1;
+    const Place* p = place_now();
+    int want = p->inside ? 4 : p->time;
+    Light t = LIGHTS[want];
+    if (p->inside) {                                            /* the windows by the hour (a cave has none) */
+        static const float LIT[4][3] = { { 0.98f, 1.20f, 1.62f }, { 1.62f, 1.56f, 1.36f }, { 1.58f, 1.58f, 1.48f }, { 1.72f, 1.40f, 1.06f } };
+        static const float BEAM[4][3] = { { 0.45f, 0.62f, 1.0f }, { 1.0f, 0.86f, 0.62f }, { 1.0f, 0.93f, 0.76f }, { 1.0f, 0.66f, 0.36f } };
+        for (int k = 0; k < 3; k++) { t.lit[k] = LIT[p->time][k]; t.beam[k] = BEAM[p->time][k] * (p->time == TOD_NIGHT ? 0.7f : 1.0f); }
+        if (p->time == TOD_NIGHT) { t.shade[0] = 0.68f; t.shade[1] = 0.70f; t.shade[2] = 0.84f; t.glow = 1.05f; }
+        if (p->timeless) for (int k = 0; k < 3; k++) t.shade[k] = 0.86f;
+    }
+    int cut = was < 0 || (was == 4) != (want == 4) || strcmp(map, p->map);
+    *fresh = strcmp(map, p->map) != 0;
+    snprintf(map, sizeof map, "%s", p->map);
+    if (cut) { now = t; dip = 1; }
+    else {
+        const float* a = (const float*)&t; float* b = (float*)&now; float side = now.side;
+        for (size_t i = 0; i < sizeof t / sizeof(float); i++) b[i] += (a[i] - b[i]) * 0.02f;
+        if (side * t.side < 0) { now.side = side; dip -= 0.02f; if (dip <= 0) { dip = 0; now.side = t.side; } }   /* out, then from the other side */
+        else if (dip < 1) dip = fminf(1, dip + 0.02f);
+    }
+    was = want;
+    static Light out; out = now;
+    for (int k = 0; k < 3; k++) out.lit[k] = now.shade[k] + (now.lit[k] - now.shade[k]) * (0.35f + 0.65f * dip);
+    out.edge *= dip; out.shadow *= dip;
+    return &out;
+}
+typedef struct { float zw[2], xy[2], sun[3], up[3]; float x[4], y[4], w[4]; } View;   /* x, y, w: from the eye's space to the picture's */
+static void view_point(const View* v, const float* e, float one, float out[3]) {
+    const float* r[3] = { v->x, v->y, v->w };
+    for (int i = 0; i < 3; i++) out[i] = r[i][0] * e[0] + r[i][1] * e[1] + r[i][2] * e[2] + r[i][3] * one;
+}
 /* The view, from the projection most of the picture uses (whatever part of the camera is in it): how depth gives the distance w
- * (z = zw[0] * w + zw[1]), how wide the picture is at distance 1, and where the HD-2D look's sun is: high, to the left. */
-static int view_of(const Frame3D* f, float zw[2], float xy[2], float sun[3]) {
+ * (z = zw[0] * w + zw[1]), how wide the picture is at distance 1, and where the HD-2D look's sun or moon is. */
+static int view_of(const Frame3D* f, View* o, const Light* li) {
+    float *zw = o->zw, *xy = o->xy, *sun = o->sun;
     float m[16], vp[4], up[3];
     if (!smooth_view(f->sm_bank, m, vp) || !(vp[2] > 0) || !(vp[3] > 0)) return 0;
     float c[4][3], ww, len[2];
@@ -1509,12 +1598,14 @@ static int view_of(const Frame3D* f, float zw[2], float xy[2], float sun[3]) {
 #define D3(a, b) ((a)[0] * (b)[0] + (a)[1] * (b)[1] + (a)[2] * (b)[2])
     ww = D3(c[3], c[3]);
     if (!(ww > 0)) return 0;
+    for (int k = 0; k < 4; k++) { o->x[k] = m[4 * k]; o->y[k] = m[4 * k + 1]; o->w[k] = m[4 * k + 3]; }
     for (int i = 0; i < 2; i++) {                               /* (a shift of the picture's middle is left out: it leans everything alike) */
         float s = D3(c[i], c[3]) / ww;
         for (int k = 0; k < 3; k++) c[i][k] -= s * c[3][k];
         len[i] = sqrtf(D3(c[i], c[i]) / ww);
         if (!(len[i] > 1e-4f)) return 0;
     }
+    for (int k = 0; k < 4; k++) { o->x[k] /= len[0]; o->y[k] /= len[1]; }
     zw[0] = D3(c[2], c[3]) / ww; zw[1] = m[14] - zw[0] * m[15];
     if (!f->wbuf && fabsf(zw[1]) < 1e-9f) return 0;
     xy[0] = g_half_w * 2.0f / vp[2] / len[0]; xy[1] = 192.0f / vp[3] / len[1];
@@ -1525,10 +1616,11 @@ static int view_of(const Frame3D* f, float zw[2], float xy[2], float sun[3]) {
         if (l > 0 && t[1] / l > 0.15f) for (int k = 0; k < 3; k++) v[k] = t[k] / l;
     }
     for (int k = 0; k < 3; k++) u[k] += (v[k] - u[k]) * 0.2f;
-    sun[0] = u[0] * 0.8f - 0.5f; sun[1] = u[1] * 0.8f; sun[2] = u[2] * 0.8f - 0.2f;
+    memcpy(o->up, u, sizeof u);
+    sun[0] = u[0] * li->high + li->side; sun[1] = u[1] * li->high; sun[2] = u[2] * li->high - 0.2f;
     {   /* from a little in front, so what faces the player is lit: towards the player along the ground */
         float g[3] = { -u[2] * u[0], -u[2] * u[1], 1 - u[2] * u[2] };
-        for (int k = 0; k < 3; k++) sun[k] -= 0.42f * g[k];
+        for (int k = 0; k < 3; k++) sun[k] -= li->front * g[k];
     }
     float l = sqrtf(D3(sun, sun));
     if (!(l > 0.1f)) return 0;
@@ -1587,17 +1679,40 @@ static void gl_render_(const Frame3D* f) {
     g_half_w = (float)(256 + 2 * side) / 2.0f;
     uint16_t disp3d = IO16_(0x060);
     int textures_on = disp3d & 1;
-    float zw[2] = { 0, 0 }, xy[2] = { 1, 1 }, sun[3] = { 0, 1, 0 };
-    int persp = g_scale >= 2 && view_of(f, zw, xy, sun);
+    View vw = { .zw = { 0, 0 }, .xy = { 1, 1 }, .sun = { 0, 1, 0 } }; int fresh = 0;
+    const Light* li = light_now(&fresh); const Place* place = place_now();
+    int persp = g_scale >= 2 && view_of(f, &vw, li);
+    float *zw = vw.zw, *xy = vw.xy, *sun = vw.sun;
     int hd = persp ? g_hd2d : 0, shade = persp && (g_scene_shade || hd);
     float focus = hd ? focus_of(f) : 0;
+    float wc[MAX_WINDOWS][4], wh[MAX_WINDOWS][3], wv[MAX_WINDOWS][3], wn[MAX_WINDOWS][3], wb[MAX_WINDOWS][3]; int nwin = 0;
+    if (hd && place->inside) {                                   /* the room's windows */
+        SmWindow sw[MAX_WINDOWS]; float me[3], mid[3];
+        smooth_texel = gpu3d_texel; smooth_window_name = place_window_texture;
+        int n = smooth_windows(f->sm_bank, sw, MAX_WINDOWS, me, fresh);
+        view_point(&vw, me, 1, mid);
+        for (int i = 0; i < n; i++) {
+            float *c = wc[nwin], *h = wh[nwin], *v = wv[nwin], *q = wn[nwin], *b = wb[nwin], s = 0, l;
+            view_point(&vw, sw[i].c, 1, c); view_point(&vw, sw[i].h, 0, h); view_point(&vw, sw[i].v, 0, v); c[3] = sw[i].w;
+            q[0] = h[1] * v[2] - h[2] * v[1]; q[1] = h[2] * v[0] - h[0] * v[2]; q[2] = h[0] * v[1] - h[1] * v[0];
+            l = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+            if (!(l > 1e-9f)) continue;
+            for (int k = 0; k < 3; k++) s += q[k] * (mid[k] - c[k]);
+            for (int k = 0; k < 3; k++) q[k] *= (s < 0 ? -1 : 1) / l;          /* into the room */
+            for (int k = 0; k < 3; k++) b[k] = q[k] * 0.80f - vw.up[k] * 0.75f;   /* down and in */
+            l = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+            for (int k = 0; k < 3; k++) b[k] /= l;
+            if (q[0] * b[0] + q[1] * b[1] + q[2] * b[2] > 0.2f) nwin++;
+        }
+    }
     {   /* the log: what the settings have to work with */
         static int said = 0; static uint64_t next = 0; static int was = -1;
-        int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5;
-        if (said < 40 && f->n > 60 && (now != was || g_frameno >= next)) {
+        int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5 | place->inside << 7 | place->time << 8 | nwin << 10;
+        if (said < 80 && f->n > 60 && (now != was || g_frameno >= next)) {
             int st[6]; smooth_stats(f->sm_bank, st);
-            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, sun %.2f %.2f %.2f\n",
-                    now, g_scale, f->n, st[0], st[1], st[2], st[3], st[4], st[5], persp, f->wbuf ? "w" : "z", focus, sun[0], sun[1], sun[2]);
+            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, windows %d\n",
+                    now, g_scale, f->n, st[0], st[1], st[2], st[3], st[4], st[5], persp, f->wbuf ? "w" : "z", focus, sun[0], sun[1], sun[2],
+                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", nwin);
             said++; was = now; next = g_frameno + 1800;
         }
     }
@@ -1838,6 +1953,14 @@ static void gl_render_(const Frame3D* f) {
         p_glUniform2f(p_glGetUniformLocation(prog_ao, "u_zw"), zw[0], zw[1]);
         p_glUniform2f(p_glGetUniformLocation(prog_ao, "u_xy"), xy[0], xy[1]);
         p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_sun"), sun[0], sun[1], sun[2], hd ? 1.0f : 0.0f);
+        p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_rim"), li->edge);
+        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_inside"), hd && place->inside);
+        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_nwin"), nwin);
+        if (nwin) {
+            p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_wc"), nwin, wc[0]);
+            p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wh"), nwin, wh[0]); p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wv"), nwin, wv[0]);
+            p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wn"), nwin, wn[0]); p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wb"), nwin, wb[0]);
+        }
         p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_rect"), -1, -1, 2, 2);
         p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_uv"), 0, 0, 1, 1);
         p_glBindVertexArray(vao_quad);
@@ -1856,6 +1979,10 @@ static void gl_render_(const Frame3D* f) {
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_ao"), 3);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_shade"), shade);
     p_glUniform1f(p_glGetUniformLocation(prog_post, "u_hd"), hd == 2 ? 1.0f : hd ? 0.55f : 0.0f);
+    p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_cshade"), 1, li->shade); p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_clit"), 1, li->lit);
+    p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_cbeam"), 1, li->beam);
+    p_glUniform4f(p_glGetUniformLocation(prog_post, "u_how"), li->shadow, li->relief, li->side, 0);
+    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_inside"), place->inside);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_color"), 0);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_attr"), 1);
     p_glUniform1i(p_glGetUniformLocation(prog_post, "u_depth"), 2);
@@ -1904,6 +2031,8 @@ static void gl_render_(const Frame3D* f) {
         p_glUniform1i(p_glGetUniformLocation(prog_hd, "u_wbuf"), f->wbuf);
         p_glUniform2f(p_glGetUniformLocation(prog_hd, "u_zw"), zw[0], zw[1]);
         p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_focus"), focus);
+        { float g[3] = { li->sat, li->glow, li->vignette }; p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_grade"), 1, g); }
+        p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_tlow"), 1, li->low); p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_thigh"), 1, li->high_c);
         p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_blur"), !g_hd2d_blur ? 0.0f : hd == 2 ? 1.0f : 0.6f);
         p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_amount"), hd == 2 ? 1.0f : 0.55f);
         full_pass(prog_hd, fb->post_fbo, g_fb3_w, g_fb_h);

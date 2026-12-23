@@ -15,7 +15,7 @@ int g_smooth_models = 0, g_smooth_scenery = 0, g_scene_shade = 0;               
 #define HASH 32768                        /* a power of two, over 4 * POLYS / 2 points in practice */
 #define STRENGTH 0.7f                     /* 0 flat, 1 all of the curve */
 
-typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode, seen, any; uint16_t proj; } Pol;   /* scene: curves as scenery */
+typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode, seen, any; uint16_t proj; uint32_t tex, pal; } Pol;   /* scene: curves as scenery */
 typedef struct { float m[16], vp[4]; } Proj;
 typedef struct { int32_t key[3]; float n[3], sum, g[3], gsum, soft, blade, bulge; int next; uint8_t used, hard, sent, near, scene, model; } Point;   /* g: the faces' own directions; near: a polygon here curves; soft: how much this one curves things, 0 (hard) to 1 */
 typedef struct { Pol p[POLYS]; int n; Proj proj[PROJS]; int nproj; Point* pts; int npts, ready; } Bank;
@@ -46,6 +46,7 @@ int smooth_note(int bank, const SmCorner* c, int nverts, uint32_t attr, const in
     for (int i = 0; i < nverts; i++) any |= c[i].sent;
     p->persp = (uint8_t)persp; p->mode = (uint8_t)mode; p->bulge = 0;
     memcpy(p->up, c[0].up, 12);
+    p->tex = p->pal = 0;
     p->seen = (uint8_t)seen; p->any = (uint8_t)any;             /* (what curves: smooth_prepare, so a setting can change under a still picture) */
     return ++b->n;
 }
@@ -167,6 +168,120 @@ int smooth_in_view(int bank, int id) { const Bank* b = &g_bank[bank & 1]; return
 int smooth_is_scene(int bank, int id) {
     const Bank* b = &g_bank[bank & 1];
     return id >= 1 && id <= b->n && b->p[id - 1].persp && b->p[id - 1].mode != 2;
+}
+/* ---------------------------------------------------------------- windows
+ * A wall's polygon is looked at through its texture on a 24 x 24 grid (kept by what it is made of, and looked at again
+ * now and then: a place's textures come in while it is already drawn, and may change with the hour). A pane is what is
+ * bright there, in one block, on a darker wall; or a whole small bright polygon in a room that is darker; or a texture
+ * that is called a window. */
+void (*smooth_texel)(uint32_t, uint32_t, int, int, uint16_t*, uint8_t*);
+int (*smooth_window_name)(uint32_t);
+void smooth_tex(int bank, int id, uint32_t param, uint32_t pal) { Bank* b = &g_bank[bank & 1]; if (id >= 1 && id <= b->n) { b->p[id - 1].tex = param; b->p[id - 1].pal = pal; } }
+typedef struct { uint32_t key; float s0, s1, t0, t1, lum, w; uint8_t used, kind, seen, framed; int next, wait; } Pane;   /* kind: 0 none, 1 a pane, 2 bright all over */
+#define PANES 4096
+#define GRID 24
+static Pane g_pane[PANES]; static int g_npane, g_turn;
+static uint32_t mix(uint32_t h, uint32_t v) { h ^= v; h *= 0x01000193u; return h ^ h >> 15; }
+static void pane_look(const Pol* p, Pane* e) {
+    e->kind = e->framed = 0; e->lum = 0;
+    static uint8_t bright[GRID][GRID]; float lum = 0; int n = 0, nb = 0, named = smooth_window_name && smooth_window_name(p->tex);
+    for (int y = 0; y < GRID; y++) for (int x = 0; x < GRID; x++) {
+        float s = ((float)x + 0.5f) / GRID, t = ((float)y + 0.5f) / GRID, uv[2];
+        bright[y][x] = 0;
+        if (p->nv == 3 && s + t > 1) continue;
+        for (int c = 0; c < 2; c++) uv[c] = p->nv == 3 ? p->at[0][3 + c] * (1 - s - t) + p->at[1][3 + c] * s + p->at[2][3 + c] * t
+                                  : (p->at[0][3 + c] * (1 - s) + p->at[1][3 + c] * s) * (1 - t) + (p->at[3][3 + c] * (1 - s) + p->at[2][3 + c] * s) * t;
+        uint16_t col = 0; uint8_t al = 0;
+        smooth_texel(p->tex, p->pal, (int)floorf(uv[0] * 16), (int)floorf(uv[1] * 16), &col, &al);
+        if (!al) continue;
+        float l = ((float)(col & 31) * 0.30f + (float)(col >> 5 & 31) * 0.55f + (float)(col >> 10 & 31) * 0.15f) / 31;
+        n++; lum += l; bright[y][x] = l > 0.70f; nb += bright[y][x];
+    }
+    if (!n) return;
+    e->lum = lum / (float)n;
+    if (nb > n * 85 / 100) { e->kind = named ? 1 : 2; e->s0 = e->t0 = 0; e->s1 = e->t1 = 1; return; }
+    /* the biggest block of bright squares (a window's own bars, one square wide, don't part it) */
+    static uint8_t mark[GRID][GRID]; static uint16_t stack[GRID * GRID * 4]; int best = 0;
+    memset(mark, 0, sizeof mark);
+    for (int i = 0; i < GRID * GRID; i++) {
+        if (!bright[i / GRID][i % GRID] || mark[i / GRID][i % GRID]) continue;
+        int top = 0, count = 0, x0 = GRID, x1 = -1, y0 = GRID, y1 = -1;
+        stack[top++] = (uint16_t)i; mark[i / GRID][i % GRID] = 1;
+        while (top) {
+            int q = stack[--top], x = q % GRID, y = q / GRID;
+            count++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+                int a = x + dx, b = y + dy;
+                if (a < 0 || b < 0 || a >= GRID || b >= GRID || mark[b][a] || !bright[b][a]) continue;
+                mark[b][a] = 1; stack[top++] = (uint16_t)(b * GRID + a);
+            }
+        }
+        int box = (x1 - x0 + 1) * (y1 - y0 + 1);
+        if (count < 6 || count * 100 < box * 45 || count <= best) continue;
+        best = count; e->kind = 1; e->framed = box > GRID * GRID / 2 && !named;   /* mostly window: only if it is a small polygon, not a whole wall */
+        e->s0 = (float)x0 / GRID; e->s1 = (float)(x1 + 1) / GRID; e->t0 = (float)y0 / GRID; e->t1 = (float)(y1 + 1) / GRID;
+    }
+    /* bright spots on a wall that is bright itself (plaster, snow): no window */
+    if (e->kind == 1 && !named) { float rest = (lum - 0.8f * (float)nb) / (float)(n - nb); if (rest > 0.60f) e->kind = 0; }
+    if (!e->kind && named) { e->kind = 1; e->s0 = e->t0 = 0; e->s1 = e->t1 = 1; }   /* a dark one: by night */
+}
+static void spot(const Pol* p, float s, float t, float out[3]) {
+    for (int c = 0; c < 3; c++) out[c] = p->nv == 3 ? p->eye[0][c] + (p->eye[1][c] - p->eye[0][c]) * s + (p->eye[2][c] - p->eye[0][c]) * t
+        : (p->eye[0][c] * (1 - s) + p->eye[1][c] * s) * (1 - t) + (p->eye[3][c] * (1 - s) + p->eye[2][c] * s) * t;
+}
+int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh) {
+    Bank* b = &g_bank[bank & 1];
+    static struct { const Pol* p; Pane* e; float area; } wall[POLYS]; int nw = 0, looks = 0;
+    double mid[3] = { 0, 0, 0 }, total = 0, lum = 0, looked = 0; int n = 0;
+    if (fresh || g_npane > PANES * 3 / 4) { memset(g_pane, 0, sizeof g_pane); g_npane = 0; }
+    if (!smooth_texel) return 0;
+    g_turn++;
+    for (int i = 0; i < PANES; i++) g_pane[i].seen = 0;
+    for (int i = 0; i < b->n; i++) {
+        const Pol* p = &b->p[i];
+        if (!p->persp || p->mode == 2 || !p->seen) continue;
+        float a[3], c[3], f[3];
+        for (int k = 0; k < 3; k++) { a[k] = p->eye[p->nv - 1][k] - p->eye[0][k]; c[k] = p->eye[p->nv - 2][k] - p->eye[0][k]; if (p->nv == 4) { a[k] = p->eye[3][k] - p->eye[1][k]; } }
+        f[0] = a[1] * c[2] - a[2] * c[1]; f[1] = a[2] * c[0] - a[0] * c[2]; f[2] = a[0] * c[1] - a[1] * c[0];
+        float area = sqrtf(dot(f, f)) * 0.5f, lu = sqrtf(dot(p->up, p->up));
+        for (int k = 0; k < 3; k++) mid[k] += p->eye[0][k];
+        n++;
+        if (!(area > 0) || !(lu > 0) || fabsf(dot(f, p->up)) > 0.35f * 2 * area * lu || !(p->tex >> 26 & 7)) continue;
+        uint32_t h = mix(mix(0x811C9DC5u, p->tex), p->pal);
+        for (int k = 0; k < p->nv; k++) h = mix(mix(h, (uint32_t)(int)(p->at[k][3] * 16)), (uint32_t)(int)(p->at[k][4] * 16));
+        int at = (int)(h % PANES); Pane* e = NULL;
+        for (int t = 0; t < 64; t++, at = (at + 1) % PANES) {
+            if (g_pane[at].used && g_pane[at].key != h) continue;
+            e = &g_pane[at];
+            if (!e->used) { e->used = 1; e->key = h; e->wait = 15; e->next = g_turn; g_npane++; }
+            if (g_turn >= e->next && looks < 150) { pane_look(p, e); looks++; e->next = g_turn + e->wait; if (e->wait < 480) e->wait *= 2; }
+            break;
+        }
+        if (!e) continue;
+        total += area; lum += area * e->lum; looked++;
+        if (e->kind) { wall[nw].p = p; wall[nw].e = e; wall[nw++].area = area; }
+    }
+    for (int k = 0; k < 3; k++) middle[k] = n ? (float)(mid[k] / n) : 0;
+    float room = total > 0 ? (float)(lum / total) : 1; int no = 0;
+    for (int i = 0; i < nw; i++) {
+        Pane* e = wall[i].e; const Pol* p = wall[i].p;
+        if ((e->kind == 2 && room > 0.55f) || ((e->kind == 2 || e->framed) && wall[i].area > total * 0.06)) continue;
+        if (!e->seen) { e->seen = 1; e->w += (1 - e->w) * 0.15f; }
+        SmWindow q; float x0[3], x1[3], y0[3], y1[3], sm = (e->s0 + e->s1) / 2, tm = (e->t0 + e->t1) / 2;
+        spot(p, sm, tm, q.c); spot(p, e->s0, tm, x0); spot(p, e->s1, tm, x1); spot(p, sm, e->t0, y0); spot(p, sm, e->t1, y1);
+        for (int k = 0; k < 3; k++) { q.h[k] = (x1[k] - x0[k]) / 2; q.v[k] = (y1[k] - y0[k]) / 2; }
+        q.w = e->w;
+        float size = sqrtf(dot(q.h, q.h) * dot(q.v, q.v)); int same = -1, small = -1; float least = 1e30f;
+        if (!(size > 0)) continue;
+        for (int k = 0; k < no; k++) {
+            float d[3] = { out[k].c[0] - q.c[0], out[k].c[1] - q.c[1], out[k].c[2] - q.c[2] }, sz = sqrtf(dot(out[k].h, out[k].h) * dot(out[k].v, out[k].v));
+            if (dot(d, d) < 0.25f * fminf(size, sz)) same = k;
+            if (sz < least) { least = sz; small = k; }
+        }
+        if (same >= 0) continue;
+        if (no < max) out[no++] = q; else if (size > least) out[small] = q;
+    }
+    return no;
 }
 void smooth_redo(int bank) { g_bank[bank & 1].ready = 0; }
 void smooth_stats(int bank, int out[6]) {
