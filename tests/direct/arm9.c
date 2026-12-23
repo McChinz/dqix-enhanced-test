@@ -45,7 +45,13 @@ static void gx(int x, int y, int z) { R32(0x0400048C) = (u32)(x & 0xFFFF) | (u32
 #ifdef MODELS
 #include "models.h"                       /* made by run.py: { port, value } pairs */
 static void draw(u32 f) {
-    (void)f;
+    if (f < 3) {                                                /* the textures (bank A), and a two-tone toon table */
+        *(volatile u8*)0x04000240 = 0x80;
+        for (u32 i = 0; i < sizeof TEXELS / 2; i++) R16(0x06800000 + i * 2) = TEXELS[i];
+        *(volatile u8*)0x04000240 = 0x83;
+        for (u32 i = 0; i < 32; i++) R16(0x04000380 + i * 2) = i < 14 ? 0x4210 : 0x7FFF;
+        R16(0x04000060) = 0x0001;
+    }
     for (u32 i = 0; i < sizeof MODEL / sizeof MODEL[0]; i++) R32(0x04000400 + MODEL[i][0]) = MODEL[i][1];
     R32(0x04000540) = 2;
 }

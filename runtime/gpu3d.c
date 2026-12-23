@@ -414,7 +414,7 @@ static void wide_submit(int nverts, int facing) {
 }
 
 /* ---------------------------------------------------------------- polygon setup */
-static int smooth_on(void) { return (g_smooth_models || g_smooth_scenery || g_scene_shade) && g_renderer3d; }
+static int smooth_on(void) { return g_renderer3d != NULL; }
 static void submit_polygon(void) {
     sm_id = 0;
     if (smooth_on()) {                                            /* before culling: the back's polygons shape the outline too */
@@ -1943,6 +1943,14 @@ static void gl_frame(void) {
     f.width = 256 + 2 * (w_render_side > 0 ? w_render_side : 0);
     g_renderer3d->render(&f);
     g_3d_have_frame = 1;
+}
+
+/* The picture on the screen again, with other settings (the menu holds the game still). */
+void gpu3d_redraw(void) {
+    if (!g_renderer3d || !g_3d_have_frame) return;
+    smooth_redo((int)cur_bank ^ 1);
+    gl_frame();
+    g_renderer3d->vblank();
 }
 
 /* VBlank (scanline 192): latch the rendering registers; a pending FLUSH swaps

@@ -31,7 +31,11 @@ void smooth_prepare(int bank);            /* a list is about to be drawn: the po
  * how many vertices (three each), 0 if nothing of it curves (draw it as it is). pos: clip x, y, z, w as gl_render.c sends
  * them; at: as SmCorner; bary: the weights of the big triangle's corners; ext: which of its edges are the polygon's. */
 typedef struct { float pos[4], at[5], bary[3]; int ext; } SmVtx;
+int smooth_in_view(int bank, int id);      /* seen in perspective */
 int smooth_is_scene(int bank, int id);     /* seen in perspective, and not cel-shaded: takes scenery shading */
+void smooth_redo(int bank);               /* a setting changed: work the list out again */
+void smooth_stats(int bank, int out[6]);  /* noted, in perspective, curving as scenery, as models, cel-shaded, projections (the log) */
+int smooth_up(int bank, float up[3]);     /* which way is up in the scene (the most common one), in the eye's space */
 int smooth_view(int bank, float m[16], float vp[4]);   /* the projection most of the picture uses; 0: none in perspective */
 #define SMOOTH_MAX_VTX (2 * 3 * SMOOTH_MAX_LEVEL * SMOOTH_MAX_LEVEL)
 int smooth_polygon(int bank, int id, int level, float half_w, float side, SmVtx* out);

@@ -887,6 +887,8 @@ static void settings_load(void) {
         else if (!strcmp(key, "widescreen_battle_hud")) g_hud = atoi(val) != 0;
         else if (!strcmp(key, "smooth_textures")) g_smooth = atoi(val) != 0;
         else if (!strcmp(key, "outlines")) g_gl_outline = !strcmp(val, "medium") ? 2 : !strcmp(val, "ds") ? 0 : 1;
+        else if (!strcmp(key, "hd2d_look")) { g_hd2d = atoi(val); if (g_hd2d < 0 || g_hd2d > 2) g_hd2d = 0; }
+        else if (!strcmp(key, "hd2d_blur")) g_hd2d_blur = atoi(val) != 0;
         else if (!strcmp(key, "smooth_scenery")) g_smooth_scenery = atoi(val) != 0;
         else if (!strcmp(key, "scenery_shading")) g_scene_shade = atoi(val) != 0;
         else if (!strcmp(key, "smooth_models")) g_smooth_models = atoi(val) != 0;
@@ -972,6 +974,8 @@ static void settings_save(void) {
     fprintf(f, "outlines = %s\n", g_gl_outline == 2 ? "medium" : g_gl_outline == 0 ? "ds" : "thin");
     fprintf(f, "# enhanced above 1x: shadows, glows and light with soft edges as a smooth gradient: 0 or 1\n");
     fprintf(f, "smooth_models = %d\n", g_smooth_models != 0);
+    fprintf(f, "hd2d_look = %d\n", g_hd2d);
+    fprintf(f, "hd2d_blur = %d\n", g_hd2d_blur != 0);
     fprintf(f, "smooth_scenery = %d\n", g_smooth_scenery != 0);
     fprintf(f, "scenery_shading = %d\n", g_scene_shade != 0);
     fprintf(f, "soft_shadows = %d\n", g_gl_soft_alpha != 0);
@@ -1188,6 +1192,7 @@ static int try_gl(void) {
     if (e) { g_scale3d = atoi(e); g_res_auto = 0; }
     if (getenv("DQIX_SMOOTH")) g_smooth = atoi(getenv("DQIX_SMOOTH")) != 0;   /* tests */
     if (getenv("DQIX_OUTLINE")) g_gl_outline = atoi(getenv("DQIX_OUTLINE"));   /* tests: 1 thin, 2 medium, 0 DS */
+    if (getenv("DQIX_HD2D")) g_hd2d = atoi(getenv("DQIX_HD2D"));   /* tests */
     if (getenv("DQIX_SMOOTHSCENERY")) g_smooth_scenery = atoi(getenv("DQIX_SMOOTHSCENERY")) != 0;
     if (getenv("DQIX_SCENESHADE")) g_scene_shade = atoi(getenv("DQIX_SCENESHADE")) != 0;
     if (getenv("DQIX_SMOOTHMODELS")) g_smooth_models = atoi(getenv("DQIX_SMOOTHMODELS")) != 0;   /* tests */
@@ -1748,7 +1753,7 @@ static void report_window_shot(int w, int h) {
  * is on screen, nothing personal (no names, addresses or Wi-Fi ID). */
 static void settings_save(void);
 static void report_display(const char* dir) {
-    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
+    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
         "single_screen", "small_screen_corner", "small_screen_size", "small_screen_hidden", "small_screen_opacity", "swap_screens",
         "second_window", "second_window_fullscreen", "walk_any_direction", "fullscreen", "dslite_filter", "lcd_colors", "pixel_grid",
         "motion_blur", "backlight", "screen_gap", "console", "integer_scaling", "actual_size" };
@@ -2683,6 +2688,8 @@ static void menu_sync(void) {
     menu_check(MI_BATTLELOG, g_battle_log);
     menu_check(MI_EIREVEAL, enemy_info_reveal_all());
     for (int i = MI_CH_FIRST; i <= MI_CH_LAST; i++) { menu_check(i, cheats_checked(i)); menu_enable(i, cheats_available() || i == MI_CH_HELP); }
+    for (int i = 0; i < 3; i++) { menu_check(MI_HD2D0 + i, g_hd2d == i); menu_enable(MI_HD2D0 + i, g_gl && !g_classic); }
+    menu_check(MI_HD2D_BLUR, g_hd2d_blur != 0); menu_enable(MI_HD2D_BLUR, g_gl && !g_classic && g_hd2d);
     menu_check(MI_SMOOTH_SCENERY, g_smooth_scenery != 0); menu_enable(MI_SMOOTH_SCENERY, g_gl && !g_classic);
     menu_check(MI_SCENE_SHADE, g_scene_shade != 0); menu_enable(MI_SCENE_SHADE, g_gl && !g_classic);
     menu_check(MI_SMOOTH_MODELS, g_smooth_models != 0); menu_enable(MI_SMOOTH_MODELS, g_gl && !g_classic);
@@ -4763,8 +4770,14 @@ static void transmog_readme(void) {
     }
 }
 
+/* A menu action may have changed how the 3D looks: the picture drawn again behind the menu, which holds the game still
+ * (it stayed as it was until the menu was closed, so switches seemed to do nothing). */
+static int g_redraw3d;
+extern void gpu3d_redraw(void);
+static void look_redraw(void) { if (g_redraw3d && g_gl && !g_classic) gpu3d_redraw(); g_redraw3d = 0; }
 static void do_action(int id) {
     int relayout = 0;
+    g_redraw3d = 1;
 #ifdef DQIX_MOBILE
     switch (id) {                                                 /* not on a phone (yet) */
     case MI_SES_HOST: case MI_SES_JOIN: case MI_SES_BROWSE: case MI_UPDATE: case MI_RESEARCH: case MI_COUNT_ME: case MI_DISCORD:
@@ -5087,6 +5100,14 @@ static void do_action(int id) {
     case MI_SMOOTH_MODELS:
         g_smooth_models = !g_smooth_models;
         notice("Smooth models: %s", g_smooth_models ? "on" : "off (the DS's own shapes)");
+        break;
+    case MI_HD2D0: case MI_HD2D1: case MI_HD2D2:
+        g_hd2d = id - MI_HD2D0;
+        notice("HD-2D look: %s%s", g_hd2d == 2 ? "full" : g_hd2d ? "soft" : "off", g_hd2d && g_scale3d < 2 && !g_res_auto ? " - shows at 2x and above" : "");
+        break;
+    case MI_HD2D_BLUR:
+        g_hd2d_blur = !g_hd2d_blur;
+        notice("Miniature blur: %s", g_hd2d_blur ? "on" : "off");
         break;
     case MI_SMOOTH_SCENERY:
         g_smooth_scenery = !g_smooth_scenery;
@@ -5746,7 +5767,7 @@ void frontend_frame_here(void) {
                 ingame_menu_open();
                 int w, h; SDL_GL_GetDrawableSize(g_win, &w, &h);
                 for (int i = 0; ; i++) {
-                    present();
+                    look_redraw(); present();
                     { uint8_t* rgb = gl_read_window(w, h); char path[32]; snprintf(path, sizeof path, "menu%02d.ppm", i);
                       FILE* f = fopen(path, "wb"); if (f) { fprintf(f, "P6\n%d %d\n255\n", w, h); fwrite(rgb, 1, (size_t)w * h * 3, f); fclose(f); } free(rgb); }
                     if (!keys[i] || !ingame_menu_is_open()) break;
@@ -5769,6 +5790,7 @@ void frontend_frame_here(void) {
                 ingame_menu_pad(g_pad, &act, SDL_GetTicks());
                 if (act) do_action(act);
                 mod_ui_frame();
+                if (alone && ingame_menu_is_open()) look_redraw();
                 if (alone && ingame_menu_is_open()) { present(); SDL_Delay(15); }
             } while (alone && ingame_menu_is_open());
             g_fe_keys = 0; g_fe_touch = 0;                        /* nothing of it reaches the game */

@@ -11,11 +11,11 @@ int g_smooth_models = 0, g_smooth_scenery = 0, g_scene_shade = 0;               
 #endif
 
 #define POLYS 8192                        /* (before culling: more than the 2048 a frame can show) */
-#define PROJS 64
+#define PROJS 1024
 #define HASH 32768                        /* a power of two, over 4 * POLYS / 2 points in practice */
 #define STRENGTH 0.7f                     /* 0 flat, 1 all of the curve */
 
-typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode; uint8_t proj; } Pol;   /* scene: curves as scenery */
+typedef struct { float eye[4][3], n[4][3], at[4][5]; int pt[4]; float up[3], f[3], bulge; uint8_t nv, sent, curves, scene, persp, mode, seen, any; uint16_t proj; } Pol;   /* scene: curves as scenery */
 typedef struct { float m[16], vp[4]; } Proj;
 typedef struct { int32_t key[3]; float n[3], sum, g[3], gsum, soft, blade, bulge; int next; uint8_t used, hard, sent, near, scene, model; } Point;   /* g: the faces' own directions; near: a polygon here curves; soft: how much this one curves things, 0 (hard) to 1 */
 typedef struct { Pol p[POLYS]; int n; Proj proj[PROJS]; int nproj; Point* pts; int npts, ready; } Bank;
@@ -37,7 +37,7 @@ int smooth_note(int bank, const SmCorner* c, int nverts, uint32_t attr, const in
     while (k >= 0 && memcmp(&b->proj[k], &q, sizeof q)) k--;
     if (k < 0) { if (b->nproj >= PROJS) return 0; k = b->nproj++; b->proj[k] = q; }
     Pol* p = &b->p[b->n];
-    p->nv = (uint8_t)nverts; p->proj = (uint8_t)k; p->sent = 1;
+    p->nv = (uint8_t)nverts; p->proj = (uint16_t)k; p->sent = 1;
     for (int i = 0; i < nverts; i++) { memcpy(p->eye[i], c[i].eye, 12); memcpy(p->n[i], c[i].n, 12); memcpy(p->at[i], c[i].at, 20); if (!c[i].sent) p->sent = 0; }
     /* curved: lit models (a normal at every corner) and cel-shaded ones (worked out from their polygons, if none were
      * sent), seen in perspective. The rest (scenery with colours of its own, pictures, windows) stays as it is. */
@@ -46,8 +46,7 @@ int smooth_note(int bank, const SmCorner* c, int nverts, uint32_t attr, const in
     for (int i = 0; i < nverts; i++) any |= c[i].sent;
     p->persp = (uint8_t)persp; p->mode = (uint8_t)mode; p->bulge = 0;
     memcpy(p->up, c[0].up, 12);
-    p->scene = (uint8_t)(g_smooth_scenery && seen && !any && mode != 2);
-    p->curves = (uint8_t)(p->scene || (g_smooth_models && seen && (p->sent || mode == 2)));
+    p->seen = (uint8_t)seen; p->any = (uint8_t)any;             /* (what curves: smooth_prepare, so a setting can change under a still picture) */
     return ++b->n;
 }
 
@@ -164,13 +163,39 @@ static void scenery(Bank* b) {
     }
 }
 
+int smooth_in_view(int bank, int id) { const Bank* b = &g_bank[bank & 1]; return id >= 1 && id <= b->n && b->p[id - 1].persp; }
 int smooth_is_scene(int bank, int id) {
     const Bank* b = &g_bank[bank & 1];
     return id >= 1 && id <= b->n && b->p[id - 1].persp && b->p[id - 1].mode != 2;
 }
+void smooth_redo(int bank) { g_bank[bank & 1].ready = 0; }
+void smooth_stats(int bank, int out[6]) {
+    const Bank* b = &g_bank[bank & 1];
+    memset(out, 0, 6 * sizeof *out);
+    out[0] = b->n; out[5] = b->nproj;
+    for (int i = 0; i < b->n; i++) { const Pol* p = &b->p[i]; out[1] += p->persp; out[2] += p->scene && p->bulge > 0; out[3] += p->curves && !p->scene; out[4] += p->mode == 2; }
+}
+int smooth_up(int bank, float up[3]) {
+    const Bank* b = &g_bank[bank & 1];
+    float c[8][3]; int n[8], nc = 0, best = -1;
+    for (int i = 0; i < b->n; i++) {
+        const Pol* p = &b->p[i];
+        float l = sqrtf(p->up[0] * p->up[0] + p->up[1] * p->up[1] + p->up[2] * p->up[2]);
+        if (!p->persp || !(l > 0)) continue;
+        int k = 0;
+        for (; k < nc; k++) if ((c[k][0] * p->up[0] + c[k][1] * p->up[1] + c[k][2] * p->up[2]) / l > 0.995f) break;
+        if (k == nc) { if (nc == 8) continue; for (int j = 0; j < 3; j++) c[k][j] = p->up[j] / l; n[nc++] = 0; }
+        n[k]++;
+    }
+    for (int k = 0; k < nc; k++) if (best < 0 || n[k] > n[best]) best = k;
+    if (best < 0) return 0;
+    memcpy(up, c[best], 12);
+    return 1;
+}
 int smooth_view(int bank, float m[16], float vp[4]) {
     const Bank* b = &g_bank[bank & 1];
-    int count[PROJS] = { 0 }, best = -1;
+    static int count[PROJS]; int best = -1;
+    memset(count, 0, sizeof count);
     for (int i = 0; i < b->n; i++) if (b->p[i].persp) { int k = b->p[i].proj; count[k]++; if (best < 0 || count[k] > count[best]) best = k; }
     if (best < 0) return 0;
     memcpy(m, b->proj[best].m, sizeof b->proj[best].m); memcpy(vp, b->proj[best].vp, sizeof b->proj[best].vp);
@@ -181,6 +206,12 @@ void smooth_prepare(int bank) {
     Bank* b = &g_bank[bank & 1];
     if (b->ready) return;
     b->ready = 1; b->npts = 0;
+    for (int i = 0; i < b->n; i++) {
+        Pol* p = &b->p[i];
+        p->bulge = 0;
+        p->scene = (uint8_t)(g_smooth_scenery && p->seen && !p->any && p->mode != 2);
+        p->curves = (uint8_t)(p->scene || (g_smooth_models && p->seen && (p->sent || p->mode == 2)));
+    }
     if (!g_smooth_models && !g_smooth_scenery) return;          /* (noted for the shading only) */
     memset(g_head, -1, sizeof g_head);
     for (int i = 0; i < b->n; i++) {

@@ -14,6 +14,11 @@ connected) is assumed; the touch screen is the DS's.
 The buttons go by their letters: A confirms, B goes back, as on the DS and the Retroid. For a controller with the Xbox
 order, change them in **Game > Controls**.
 
+**HD-2D look** (Graphics; full by default here) lights the whole 3D picture: sun and shadows, textures in relief, glow round
+bright things, richer colours, and a miniature's blur in front of and behind the hero (with a switch of its own). It is worked out
+from the finished picture's depth, so everything the game draws in 3D gets it. Windows and text are left alone. It needs a 3D
+resolution of 2x or more. The picture behind the menu changes as you switch. The log says what it had to work with ("3D look").
+
 **Smooth models** (Graphics, on here by default) rounds the characters' and monsters' angular outlines while the game
 runs. It adds no detail the models don't have, and leaves boxes and unlit scenery alone. Turn it off if something looks
 swollen or the game slows down.
