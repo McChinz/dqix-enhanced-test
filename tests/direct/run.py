@@ -214,6 +214,12 @@ def models(scene=False):
                 for x in (-1, 1):
                     for i in range(12): quad([(x, .35, -3 + i / 2), (x, .35, -2.5 + i / 2), (x, 0, -2.5 + i / 2), (x, 0, -3 + i / 2)], [(0, 0), (1, 0), (1, 1), (0, 1)])
                 use(5)
+                for i in range(9):                                  # light running down the back wall
+                    x = -3.9 + i * .85
+                    for q, (a, b) in zip([(x, 2.3, -2.97), (x + .8, 2.3, -2.97), (x + .8, 1.6, -2.97), (x, 1.6, -2.97)], [(0, 0), (1, 0), (1, 1), (0, 1)]):
+                        w(0x1088, (a * 1024 + i * 1400) & 0x3FFF | (b * 1024) << 16); vtx(q)
+                torch(3, 1.5)
+                use(5)
                 for x in (-1.3, 1.3): spun(x, .4, 8, ((.2, 1), (.2, 0)))
             if real == "hall":
                 for a in (-3.2, -1.6, 0, 1.6, 3.2):

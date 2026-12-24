@@ -177,11 +177,18 @@ int smooth_is_scene(int bank, int id) {
 void (*smooth_texel)(uint32_t, uint32_t, int, int, uint16_t*, uint8_t*);
 int (*smooth_window_name)(uint32_t);
 void smooth_tex(int bank, int id, uint32_t param, uint32_t pal, int32_t roll) { Bank* b = &g_bank[bank & 1]; if (id >= 1 && id <= b->n) { Pol* p = &b->p[id - 1]; p->tex = param; p->pal = pal; p->roll = roll; } }
-typedef struct { uint32_t key; float s0, s1, t0, t1, lum, w, col[3]; uint8_t used, kind, seen, framed; int next, wait; } Pane;   /* kind: 0 none, 1 a pane, 2 bright all over */
+typedef struct { uint32_t key; float s0, s1, t0, t1, lum, w, col[3]; uint8_t used, kind, seen, framed; int next, wait, last; } Pane;   /* kind: 0 none, 1 a pane, 2 bright all over */
 #define PANES 4096
 #define GRID 24
 static Pane g_pane[PANES]; static int g_npane, g_turn;
 static uint32_t mix(uint32_t h, uint32_t v) { h ^= v; h *= 0x01000193u; return h ^ h >> 15; }
+/* Both lists forget what hasn't been in the picture for a while once they fill up, never what is in it: emptied whole, all the
+ * light went out and came back, every few seconds where a texture runs along (each step of it is a new entry). */
+#define FORGET(T, list, size, count, now) do { static T kept_[size]; int n_ = 0, age_ = 240; \
+    for (; age_ >= 0; age_ -= 80) { n_ = 0; for (int i = 0; i < size; i++) if (list[i].used && now - list[i].last <= age_) kept_[n_++] = list[i]; if (n_ <= size / 2) break; } \
+    if (n_ > size * 3 / 4) n_ = 0; \
+    memset(list, 0, sizeof list); count = n_; \
+    for (int i = 0; i < n_; i++) { int at_ = (int)(kept_[i].key % size); while (list[at_].used) at_ = (at_ + 1) % size; list[at_] = kept_[i]; } } while (0)
 static void pane_look(const Pol* p, Pane* e) {
     e->kind = e->framed = 0; e->lum = 0;
     float sum[3] = { 0, 0, 0 };
@@ -202,7 +209,7 @@ static void pane_look(const Pol* p, Pane* e) {
     if (!n || clear * 100 > (n + clear) * 12) return;            /* a cut-out picture (a person, a flame) is no pane */
     e->lum = lum / (float)n;
     for (int c = 0; c < 3; c++) e->col[c] = nb ? sum[c] / (float)nb : 1;
-    if (nb > n * 85 / 100) { e->kind = named ? 1 : 2; e->s0 = e->t0 = 0; e->s1 = e->t1 = 1; return; }
+    if (nb > n * 85 / 100) { e->kind = named ? 1 : e->col[0] - e->col[2] > 0.42f ? 0 : 2; e->s0 = e->t0 = 0; e->s1 = e->t1 = 1; return; }
     /* the biggest block of bright squares (a window's own bars, one square wide, don't part it) */
     static uint8_t mark[GRID][GRID]; static uint16_t stack[GRID * GRID * 4]; int best = 0;
     memset(mark, 0, sizeof mark);
@@ -224,6 +231,7 @@ static void pane_look(const Pol* p, Pane* e) {
         best = count; e->kind = 1; e->framed = box > GRID * GRID / 2 && !named;   /* mostly window: only if it is a small polygon, not a whole wall */
         e->s0 = (float)x0 / GRID; e->s1 = (float)(x1 + 1) / GRID; e->t0 = (float)y0 / GRID; e->t1 = (float)(y1 + 1) / GRID;
     }
+    if (e->kind && !named && e->col[0] - e->col[2] > 0.42f) e->kind = 0;      /* gold, not glass */
     /* bright spots on a wall that is bright itself (plaster, snow), or a few pale bricks: no window */
     if (e->kind == 1 && !named) { float in = (e->col[0] * 0.30f + e->col[1] * 0.55f + e->col[2] * 0.15f), rest = (lum - in * (float)nb) / (float)(n - nb); if (rest > 0.60f || in - rest < 0.25f) e->kind = 0; }
     if (!e->kind && named) { e->kind = 1; e->s0 = e->t0 = 0; e->s1 = e->t1 = 1; }   /* a dark one: by night */
@@ -284,7 +292,7 @@ float smooth_hero(int bank, const int32_t P[16]) {
     }
     return n > 1e-3 ? (float)(n / s) : 0;
 }
-typedef struct { uint32_t key; float col[3], avg[4]; int32_t roll; uint8_t used, kind, blue, rolls, seen, other; int next, wait; } Fire;   /* kind: 1 a lamp, 2 a flame */
+typedef struct { uint32_t key; float col[3], avg[4]; int32_t roll; uint8_t used, kind, blue, rolls, seen, other; int next, wait, last; } Fire;   /* kind: 1 a lamp, 2 a flame */
 #define FIRES 1024
 static Fire g_fire[FIRES]; static int g_nfire, g_fturn;
 static void fire_look(const Pol* p, Fire* e) {
@@ -346,12 +354,13 @@ static Fire* fire_of(const Pol* p, int* looks) {
         if (g_fire[at].used && g_fire[at].key != h) continue;
         Fire* e = &g_fire[at];
         if (!e->used) { memset(e, 0, sizeof *e); e->used = 1; e->key = h; e->wait = 15; e->next = g_fturn; g_nfire++; }
+        e->last = g_fturn;
         if (g_fturn >= e->next && *looks < 150) { fire_again(p, e); (*looks)++; e->next = g_fturn + e->wait; if (e->wait < 480) e->wait *= 2; }
         return e;
     }
     return NULL;
 }
-static void fires_turn(void) { g_fturn++; if (g_nfire > FIRES * 3 / 4) { memset(g_fire, 0, sizeof g_fire); g_nfire = 0; } }
+static void fires_turn(void) { g_fturn++; if (g_nfire > FIRES * 3 / 4) FORGET(Fire, g_fire, FIRES, g_nfire, g_fturn); }
 int (*smooth_water_name)(uint32_t);
 int smooth_water_look(int bank, int outside) {
     Bank* b = &g_bank[bank & 1]; int looks = 0, n = 0;
@@ -488,7 +497,7 @@ int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh)
     Bank* b = &g_bank[bank & 1];
     static struct { const Pol* p; Pane* e; float area; } wall[POLYS]; int nw = 0, looks = 0, made = 0;
     double mid[3] = { 0, 0, 0 }, total = 0, lum = 0, looked = 0; int n = 0;
-    if (fresh || g_npane > PANES * 3 / 4) { memset(g_pane, 0, sizeof g_pane); g_npane = 0; }
+    if (fresh) { memset(g_pane, 0, sizeof g_pane); g_npane = 0; } else if (g_npane > PANES * 3 / 4) FORGET(Pane, g_pane, PANES, g_npane, g_turn);
     if (!smooth_texel) return 0;
     g_turn++;
     for (int i = 0; i < PANES; i++) g_pane[i].seen = 0;
@@ -512,6 +521,7 @@ int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh)
                 if (made >= 40 && g_turn > 60) { e = NULL; break; }   /* (water runs over its polygons: a new piece of picture each time) */
                 e->used = 1; e->key = h; e->wait = 15; e->next = g_turn; g_npane++; made++;
             }
+            e->last = g_turn;
             if (g_turn >= e->next && looks < 150) { Pane was = *e; pane_look(p, e); if (was.lum > 0 && !(e->lum > 0)) *e = was; looks++; e->next = g_turn + e->wait; if (e->wait < 480) e->wait *= 2; }
             break;
         }

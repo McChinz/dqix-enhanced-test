@@ -52,7 +52,7 @@ static void draw(u32 f) {
         for (u32 i = 0; i < 32; i++) R16(0x04000380 + i * 2) = i < 14 ? 0x4210 : 0x7FFF;
         R16(0x04000060) = 0x0001;
     }
-    for (u32 i = 0; i < sizeof MODEL / sizeof MODEL[0]; i++) R32(0x04000400 + MODEL[i][0]) = MODEL[i][1];
+    for (u32 i = 0; i < sizeof MODEL / sizeof MODEL[0]; i++) R32(0x04000400 + (MODEL[i][0] & 0xFFF)) = MODEL[i][1] + (MODEL[i][0] >> 12 ? (f & 0x3FFF) : 0);   /* (0x1000: a texture that runs along) */
     R32(0x04000540) = 2;
 }
 #else

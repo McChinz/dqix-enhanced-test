@@ -281,7 +281,7 @@ static const char* FS_POST =
     "          c.rgb *= 1.0 + clamp(up * 1.3, -0.22, 0.22) * u_hd * u_how.y; } }\n"
     "      vec3 lamp = raw * fire * (2.0 / w) * u_lampk * (at.a > 0.9 ? 1.0 : 0.8); lamp *= 1.0 - smoothstep(0.62, 0.85, dot(raw, vec3(0.299, 0.587, 0.114)));\n"
     "      float lm = max(lamp.r, max(lamp.g, lamp.b)); if (lm > 0.002) { c.rgb += lamp / (1.0 + lm * 0.6); float top = max(c.r, max(c.g, c.b)); if (top > 0.72) c.rgb *= (0.72 + 0.23 * (1.0 - exp(-(top - 0.72) * 2.5))) / top; }\n"   /* lamps and fires, on top */
-    "      c.rgb += u_cbeam * s.a * (u_inside != 0 ? 0.30 : 1.0) * u_hd * (1.0 - c.rgb * 0.7);\n"
+    "      c.rgb += u_cbeam * s.a * (u_inside != 0 ? 0.20 : 1.0) * u_hd * (1.0 - c.rgb * 0.7);\n"
     /* no light burns a surface out: near white it only comes closer to white, in its own colour */
     "      float t0 = max(raw.r, max(raw.g, raw.b)), t1 = max(c.r, max(c.g, c.b)), knee = 0.80;\n"
 /* ...and however much light comes together, a surface only gets so much brighter than it is painted (u_most) */
@@ -1784,7 +1784,7 @@ static const Light* light_now(int* fresh) {
     int want = p->inside ? 4 : p->time;
     Light t = LIGHTS[want];
     if (p->inside) {                                            /* the windows by the hour (a cave has none) */
-        static const float LIT[4][3] = { { 0.98f, 1.20f, 1.62f }, { 1.62f, 1.56f, 1.36f }, { 1.58f, 1.58f, 1.48f }, { 1.72f, 1.40f, 1.06f } };
+        static const float LIT[4][3] = { { 0.98f, 1.20f, 1.62f }, { 1.46f, 1.40f, 1.24f }, { 1.42f, 1.42f, 1.34f }, { 1.72f, 1.40f, 1.06f } };
         static const float BEAM[4][3] = { { 0.45f, 0.62f, 1.0f }, { 1.0f, 0.86f, 0.62f }, { 1.0f, 0.93f, 0.76f }, { 1.0f, 0.66f, 0.36f } };
         for (int k = 0; k < 3; k++) { t.lit[k] = LIT[p->time][k]; t.beam[k] = BEAM[p->time][k] * (p->time == TOD_NIGHT ? 0.7f : 1.0f); }
         if (p->time == TOD_NIGHT) { t.shade[0] = 0.68f; t.shade[1] = 0.70f; t.shade[2] = 0.84f; t.glow = 1.05f; }
@@ -1946,7 +1946,7 @@ static int lamps_now(const Frame3D* f, const View* v, const World* o, int fresh,
     for (int i = 0; i < g_nlamp; i++) { Lamp* l = &g_lamp[i]; l->w += ((l->seen ? 1.0f : 0.0f) - l->w) * 0.12f; if (!l->seen && l->w < 0.03f) { g_lamp[i--] = g_lamp[--g_nlamp]; } }
     int trim = 0; for (int i = 0; i < g_nlamp; i++) trim += !g_lamp[i].flame && g_lamp[i].seen;
     float few = trim > 5 ? 5.0f / (float)trim : 1;              /* a dozen bright yellow things in one place are its trim, not lamps */
-    float by = place->inside ? place->timeless || place->time == TOD_NIGHT ? 1.0f : 0.75f : place->time == TOD_NIGHT ? 1.0f : place->time == TOD_EVENING ? 0.6f : place->time == TOD_MORNING ? 0.25f : 0.10f;
+    float by = place->inside ? place->timeless || place->time == TOD_NIGHT ? 1.0f : 0.40f : place->time == TOD_NIGHT ? 1.0f : place->time == TOD_EVENING ? 0.6f : place->time == TOD_MORNING ? 0.25f : 0.10f;
     int used[48] = { 0 }, no = 0; float t = (float)(g_frame % 360000) / 60.0f;
     for (; no < MAX_LAMPS; no++) {
         int best = -1; float score = 0;
@@ -2154,7 +2154,7 @@ static void gl_render_(const Frame3D* f) {
         }
     }
     float lp[MAX_LAMPS][4], lc[MAX_LAMPS][4]; int nl = 0; World wo; memset(&wo, 0, sizeof wo);
-    static Light lit; float bright = 0, mean = -1;
+    static Light lit; float bright = 0, mean = -1, most = 3;
     if (hd) {
         smooth_texel = gpu3d_texel; smooth_window_name = place_window_texture; smooth_fire_name = place_fire_texture;
         wo = world_of(f, &vw, focus, fresh);
@@ -2165,11 +2165,15 @@ static void gl_render_(const Frame3D* f) {
             bright = is < 0 ? 0 : fmaxf(0, fminf(1, (is - 0.50f) / 0.22f)); bright = bright * bright * (3 - 2 * bright); mean = is;
         }
         nl = lamps_now(f, &vw, &wo, fresh, place, lp, lc);
-        for (int i = 0; i < nl; i++) for (int k = 0; k < 3; k++) lc[i][k] *= 1 - 0.75f * bright;
+        /* the same light at any hour: a cave, where fires are all there is, or a hall that is always lit (the Observatory)? A
+         * dungeon is a cave; anywhere else its own colours tell */
+        static float lit_hall = 0; float hall = !place->inside || !place->timeless || place->map[0] == 'D' ? 0 : mean < 0 ? 0.6f : fmaxf(0, fminf(1, (mean - 0.24f) / 0.12f));
+        lit_hall += (hall - lit_hall) * (fresh ? 1 : 0.04f); most = 3.0f - 1.3f * lit_hall;
+        for (int i = 0; i < nl; i++) for (int k = 0; k < 3; k++) lc[i][k] *= (1 - 0.75f * bright) * (1 - 0.6f * lit_hall);
         /* where there is fire to see by, the dark is darker */
-        static float fires; float most = 0;
-        for (int i = 0; i < nl; i++) most = fmaxf(most, lc[i][0]);
-        fires += (fminf(most, 1) - fires) * (fresh ? 1 : 0.05f);
+        static float fires; float top = 0;
+        for (int i = 0; i < nl; i++) top = fmaxf(top, lc[i][0]);
+        fires += (fminf(top, 1) - fires) * (fresh ? 1 : 0.05f);
         lit = *li; li = &lit;
         for (int k = 0; k < 3; k++) {
             lit.shade[k] += (0.97f - lit.shade[k]) * bright * (place->inside ? 0.75f : 0.25f);
@@ -2181,7 +2185,7 @@ static void gl_render_(const Frame3D* f) {
             dim += (want - dim) * (fresh ? 1 : 0.02f);
             for (int k = 0; k < 3; k++) lit.shade[k] += (0.95f - lit.shade[k]) * dim * 0.7f;
         }
-        if (place->inside) for (int k = 0; k < 3; k++) lit.shade[k] *= 1 - fires * (place->timeless ? 0.34f : 0.16f);
+        if (place->inside) for (int k = 0; k < 3; k++) lit.shade[k] *= 1 - fires * (place->timeless ? 0.34f - 0.24f * lit_hall : 0.16f);
         float sl[4], sc[4], spell = spell_now(f, &vw, &wo, place, sl, sc);
         if (spell > 0) {                                        /* first in the row: things stand in its light; all else is a little darker */
             if (nl == MAX_LAMPS) nl--;
@@ -2515,7 +2519,7 @@ static void gl_render_(const Frame3D* f) {
     p_glUniform1i(uniform_at(prog_post, "u_ao"), 3);
     p_glActiveTexture(GL_TEXTURE4); p_glBindTexture(GL_TEXTURE_2D, fb->lampb); p_glBindSampler(4, 0);
     p_glUniform1i(uniform_at(prog_post, "u_div"), g_ao_div); p_glUniform1f(uniform_at(prog_post, "u_bright"), hd ? bright : 0);
-    p_glUniform1f(uniform_at(prog_post, "u_most"), place->timeless || place->time == TOD_NIGHT ? 3.0f : 2.2f);
+    p_glUniform1f(uniform_at(prog_post, "u_most"), place->timeless ? most : place->time == TOD_NIGHT ? 3.0f : 1.7f);
     p_glUniform1i(uniform_at(prog_post, "u_lamps"), 4);
     p_glUniform1f(uniform_at(prog_post, "u_lampk"), place->inside ? 1.5f : place->time == TOD_NIGHT ? 0.62f : 0.85f);
     p_glUniform1i(uniform_at(prog_post, "u_shade"), shade);

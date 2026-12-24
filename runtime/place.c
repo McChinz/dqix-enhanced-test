@@ -139,7 +139,7 @@ const Place* place_now(void) {
     if (own >= 0) p.inside = g_own[own].inside;
     static int test = -1, tin, tt, tb;
     if (test < 0) { const char* e = getenv("DQIX_PLACE"); test = e && sscanf(e, "%d,%d,%d", &tin, &tt, &tb) >= 2; }   /* tests: inside, time, battle */
-    if (test) { p.inside = tin; p.time = tt & 3; p.battle = tb; }
+    if (test) { p.inside = tin; p.time = tt & 3; p.battle = tb & 1; if (tb & 2) p.timeless = 1; }
     if (!p.battle) last = p;
     if (strcmp(seen, p.map)) { snprintf(seen, sizeof seen, "%s", p.map); scans = 0; next = g_frame + 30; g_nwin = g_nfire = g_nwater = 0; }
     if (scans < 3 && g_frame >= next) { names_scan(&p, scans == 1); scans++; next = g_frame + 90; }
