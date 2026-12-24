@@ -284,7 +284,7 @@ float smooth_hero(int bank, const int32_t P[16]) {
     }
     return n > 1e-3 ? (float)(n / s) : 0;
 }
-typedef struct { uint32_t key; float col[3], avg[4]; int32_t roll; uint8_t used, kind, blue, rolls, seen; int next, wait; } Fire;   /* kind: 1 a lamp, 2 a flame */
+typedef struct { uint32_t key; float col[3], avg[4]; int32_t roll; uint8_t used, kind, blue, rolls, seen, other; int next, wait; } Fire;   /* kind: 1 a lamp, 2 a flame */
 #define FIRES 1024
 static Fire g_fire[FIRES]; static int g_nfire, g_fturn;
 static void fire_look(const Pol* p, Fire* e) {
@@ -326,6 +326,17 @@ static void fire_look(const Pol* p, Fire* e) {
     float m = fmaxf(sum[0], fmaxf(sum[1], sum[2]));
     e->col[0] = 1; e->col[1] = fminf(0.85f, fmaxf(0.50f, sum[1] / m)); e->col[2] = fminf(0.62f, fmaxf(0.18f, sum[2] / m));
 }
+/* Looked at again: a texture can be away for a moment while the game moves others in. What was seen before stays until two looks
+ * in a row say the same other thing, so no light goes off and on. */
+static void fire_again(const Pol* p, Fire* e) {
+    Fire was = *e; fire_look(p, e);
+    if (!(was.avg[3] > 0)) return;                              /* the first time */
+    if (!(e->avg[3] > 0)) { *e = was; return; }                 /* nothing there now */
+    if (e->kind == was.kind && e->blue == was.blue) { e->other = 0; return; }
+    int now = 1 + e->kind * 2 + e->blue;
+    if (was.other == now) { e->other = 0; return; }
+    *e = was; e->other = (uint8_t)now; e->wait = 15;
+}
 static Fire* fire_of(const Pol* p, int* looks) {
     float top = 0; uint32_t h = mix(mix(0x811C9DC5u, p->tex), p->pal);
     for (int j = 0; j < 3; j++) top = fmaxf(top, p->at[0][j]);
@@ -335,7 +346,7 @@ static Fire* fire_of(const Pol* p, int* looks) {
         if (g_fire[at].used && g_fire[at].key != h) continue;
         Fire* e = &g_fire[at];
         if (!e->used) { memset(e, 0, sizeof *e); e->used = 1; e->key = h; e->wait = 15; e->next = g_fturn; g_nfire++; }
-        if (g_fturn >= e->next && *looks < 150) { fire_look(p, e); (*looks)++; e->next = g_fturn + e->wait; if (e->wait < 480) e->wait *= 2; }
+        if (g_fturn >= e->next && *looks < 150) { fire_again(p, e); (*looks)++; e->next = g_fturn + e->wait; if (e->wait < 480) e->wait *= 2; }
         return e;
     }
     return NULL;
@@ -431,7 +442,7 @@ int smooth_hides(int bank, int id, const float cam[3], const float pt[][3], int 
     return n;
 }
 int smooth_lamps(int bank, SmLamp* out, int max, float biggest) {
-    const Bank* b = &g_bank[bank & 1]; int no = 0, looks = 0;
+    const Bank* b = &g_bank[bank & 1]; int no = 0, looks = 0; static struct { uint32_t tex; float a[3], wide; } of[96]; if (max > 96) max = 96;
     if (!smooth_texel) return 0;
     fires_turn();
     for (int i = 0; i < b->n; i++) {
@@ -456,10 +467,22 @@ int smooth_lamps(int bank, SmLamp* out, int max, float biggest) {
         if (same >= 0) {                                        /* another side, or another tongue of the same */
             SmLamp* q = &out[same]; float w = r / (q->size + r) * 0.5f;
             for (int j = 0; j < 3; j++) q->c[j] += (c[j] - q->c[j]) * w;
+            float t = 0; for (int j = 0; j < 3; j++) t += (c[j] - of[same].a[j]) * (c[j] - of[same].a[j]);
+            of[same].wide = fmaxf(of[same].wide, sqrtf(t) + r);
             q->size = fmaxf(q->size, r); q->flame |= e->kind == 2;
-        } else if (no < max) { SmLamp* q = &out[no++]; memcpy(q->c, c, sizeof c); q->size = r; memcpy(q->col, e->col, sizeof q->col); q->flame = e->kind == 2; }
+        } else if (no < max) { of[no].tex = p->tex; of[no].wide = r; memcpy(of[no].a, c, sizeof c); SmLamp* q = &out[no++]; memcpy(q->c, c, sizeof c); q->size = r; memcpy(q->col, e->col, sizeof q->col); q->flame = e->kind == 2; }
     }
-    return no;
+    /* A fire stands by itself. Pieces of the same picture side by side are a railing, a border, a gilded edge: none of them. */
+    static uint8_t row[96]; int kept = 0;
+    for (int i = 0; i < no; i++) {
+        row[i] = of[i].wide > out[i].size * 2.2f;
+        for (int k = 0; k < no && !row[i]; k++) if (k != i && of[k].tex == of[i].tex) {
+            float d[3] = { out[k].c[0] - out[i].c[0], out[k].c[1] - out[i].c[1], out[k].c[2] - out[i].c[2] }, lim = 3.2f * fmaxf(out[k].size, out[i].size);
+            if (dot(d, d) < lim * lim) row[i] = 1;
+        }
+    }
+    for (int i = 0; i < no; i++) if (!row[i]) { out[i].tex = of[i].tex; if (kept != i) { SmLamp t = out[i]; out[kept] = t; } kept++; }
+    return kept;
 }
 int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh) {
     Bank* b = &g_bank[bank & 1];
@@ -489,7 +512,7 @@ int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh)
                 if (made >= 40 && g_turn > 60) { e = NULL; break; }   /* (water runs over its polygons: a new piece of picture each time) */
                 e->used = 1; e->key = h; e->wait = 15; e->next = g_turn; g_npane++; made++;
             }
-            if (g_turn >= e->next && looks < 150) { pane_look(p, e); looks++; e->next = g_turn + e->wait; if (e->wait < 480) e->wait *= 2; }
+            if (g_turn >= e->next && looks < 150) { Pane was = *e; pane_look(p, e); if (was.lum > 0 && !(e->lum > 0)) *e = was; looks++; e->next = g_turn + e->wait; if (e->wait < 480) e->wait *= 2; }
             break;
         }
         if (!e) continue;

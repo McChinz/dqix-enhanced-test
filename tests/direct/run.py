@@ -75,8 +75,8 @@ def models(scene=False):
     w(0xC8, n10((-.4, -.6, -.7))); w(0xCC, 0x7FFF)
     w(0xC0, (20 | 14 << 5 | 8 << 10) | (9 | 8 << 5 | 10 << 10) << 16); w(0xC4, 0)
     texels = "static const u16 TEXELS[] = {0x8000};\n"
-    if scene in ("town", "room", "cave", "lake", "spell", "valley", "hall"):
-        real, scene = scene, "town" if scene in ("lake", "spell", "valley") else "room" if scene == "hall" else scene
+    if scene in ("town", "room", "cave", "lake", "spell", "valley", "hall", "deck"):
+        real, scene = scene, "town" if scene in ("lake", "spell", "valley") else "room" if scene in ("hall", "deck") else scene
         """A little town as the DS would draw it: textured, no light on it; a cel-shaded hero in the middle; a window's box over it."""
         rnd = random.Random(4)
         def tex(fn):
@@ -115,7 +115,11 @@ def models(scene=False):
         def slates(x, y):
             v = rnd.uniform(-1, 1) - (4 if y % 10 == 0 or (x + (y // 10 & 1) * 5) % 10 == 0 else 0)
             return 0x8000 | int(9 + v) | int(13 + v) << 5 | int(24 + v) << 10
-        pictures = [f(x, y) for f in (flame, villager, ripples, slates) for y in range(64) for x in range(64)]
+        def rail(x, y):                                         # a golden railing: posts and bars, with gaps (the Observatory's; nearly a flame's colours)
+            if 14 < y < 50 and x % 16 > 8: return 0
+            c = (31, 28, 14) if y % 14 < 5 or x % 16 < 3 else (31, 20, 6)
+            return 0x8000 | c[0] | c[1] << 5 | c[2] << 10
+        pictures = [f(x, y) for f in (flame, rail if real == "deck" else villager, ripples, slates) for y in range(64) for x in range(64)]
         if scene == "cave":
             def rock(x, y):
                 v = rnd.uniform(-2, 2) + 3 * sin(x * .4 + 2 * sin(y * .2)) * sin(y * .35)
@@ -144,6 +148,14 @@ def models(scene=False):
                 v = rnd.uniform(-1, 1) - (3 if x % 16 == 0 else 0)
                 return 31, 25 + v, 9 + v
             grass, brick, path, bark = tiles, stone, stone, gold
+        if real == "deck":                                      # teal floor, a grey walk, green beside it
+            def teal(x, y):
+                v = rnd.uniform(-1, 1) - (3 if x % 32 == 0 or y % 32 == 0 else 0); return 8 + v, 15 + v, 15 + v
+            def walk(x, y):
+                v = rnd.uniform(-1, 1) - (3 if x % 32 == 0 or y % 32 == 0 else 0); return 17 + v, 16 + v, 17 + v
+            def carpet(x, y):
+                v = rnd.uniform(-1, 1); return 10 + v, 14 + v, 3 + v * .5
+            grass, brick, path, leaf = teal, teal, walk, carpet
         texels = "static const u16 TEXELS[] = {" + ",".join(map(str, sum(map(tex, (grass, brick, roof, path, leaf, bark)), []) + pictures)) + "};\n"
         view = rot(.62, 0, (0, -.7, -11))
         def use(n, c=(31, 31, 31)):
@@ -195,6 +207,14 @@ def models(scene=False):
             for a in (1.65, 2.75):
                 for b in (-.55, .25): box(a, a + .1, 0, .55, b, b + .1)
             box(-3.6, -2.4, 0, .9, -2.9, -2.3)
+            if real == "deck":
+                for n, a, b in ((3, -1, 1), (4, -2.2, -1), (4, 1, 2.2)):
+                    use(n); quad([(a, .01, -3), (b, .01, -3), (b, .01, 3), (a, .01, 3)], [(0, 0), (1, 0), (1, 3), (0, 3)])
+                use(7)
+                for x in (-1, 1):
+                    for i in range(12): quad([(x, .35, -3 + i / 2), (x, .35, -2.5 + i / 2), (x, 0, -2.5 + i / 2), (x, 0, -3 + i / 2)], [(0, 0), (1, 0), (1, 1), (0, 1)])
+                use(5)
+                for x in (-1.3, 1.3): spun(x, .4, 8, ((.2, 1), (.2, 0)))
             if real == "hall":
                 for a in (-3.2, -1.6, 0, 1.6, 3.2):
                     box(a - .2, a + .2, 1.0, 1.4, -2.98, -2.8); box(a - .2, a + .2, 0, .3, 1.6, 1.9)
@@ -329,7 +349,7 @@ def models(scene=False):
 
 def make_rom(path, high, overlay, naming=False, model=False):
     d = tempfile.mkdtemp(prefix="direct_")
-    open(f"{d}/models.h", "w").write(models("hall" if model == 9 else "valley" if model == 8 else "spell" if model == 7 else "lake" if model == 6 else "cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
+    open(f"{d}/models.h", "w").write(models("deck" if model == 10 else "hall" if model == 9 else "valley" if model == 8 else "spell" if model == 7 else "lake" if model == 6 else "cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
     h = ["-DHIGH"] if high else []
     sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), *(["-DMODELS"] if model else []), f"-I{d}", "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
@@ -358,7 +378,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 9 if "hall" in sys.argv[3:] else 8 if "valley" in sys.argv[3:] else 7 if "spell" in sys.argv[3:] else 6 if "lake" in sys.argv[3:] else 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 10 if "deck" in sys.argv[3:] else 9 if "hall" in sys.argv[3:] else 8 if "valley" in sys.argv[3:] else 7 if "spell" in sys.argv[3:] else 6 if "lake" in sys.argv[3:] else 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok

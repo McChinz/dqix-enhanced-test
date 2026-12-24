@@ -251,7 +251,7 @@ static const char* FS_POST =
     "uniform float u_ow;\n"                       /* outline width in pixels of this picture; 0: the DS's own rule */
     "uniform int u_fog; uniform int u_fog_alpha_only; uniform vec4 u_fogcol; uniform float u_fogtab[32];\n"
     "uniform int u_fogoff; uniform int u_fogshift; uniform int u_wbuf;\n"
-    "uniform sampler2D u_ao; uniform int u_shade, u_div; uniform float u_hd, u_bright;\n"
+    "uniform sampler2D u_ao; uniform int u_shade, u_div; uniform float u_hd, u_bright, u_most;\n"
     "uniform vec3 u_cshade, u_clit, u_cbeam; uniform vec4 u_how; uniform int u_inside; uniform sampler2D u_lamps; uniform float u_lampk;\n"   /* how: the shadows' depth, the relief's, and where it is lit from (x) */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
@@ -284,6 +284,9 @@ static const char* FS_POST =
     "      c.rgb += u_cbeam * s.a * (u_inside != 0 ? 0.30 : 1.0) * u_hd * (1.0 - c.rgb * 0.7);\n"
     /* no light burns a surface out: near white it only comes closer to white, in its own colour */
     "      float t0 = max(raw.r, max(raw.g, raw.b)), t1 = max(c.r, max(c.g, c.b)), knee = 0.80;\n"
+/* ...and however much light comes together, a surface only gets so much brighter than it is painted (u_most) */
+    "      float cap = 1.0 - pow(1.0 - min(t0, 0.999), u_most), soft0 = cap * 0.75;\n"
+    "      if (t1 > soft0) { float t3 = soft0 + (cap - soft0) * (1.0 - exp(-(t1 - soft0) / (cap - soft0 + 1e-4))); c.rgb *= t3 / t1; t1 = t3; }\n"
     "      if (t1 > knee) { float t2 = knee + 0.19 * (1.0 - exp(-(t1 - knee) / 0.30)); c.rgb *= max(t2, min(t0, t1)) / t1; }\n"
     "      c.rgb = min(c.rgb, vec3(1.0));\n"
     "    }\n"
@@ -413,7 +416,7 @@ static const char* FS_AO =
     "    }\n"
     "    o_lamp.rgb += u_lc[i].rgb * k;\n"
     "  }\n"
-    "  o_lamp.rgb /= 1.0 + 0.45 * max(o_lamp.r, max(o_lamp.g, o_lamp.b)); o_lamp = vec4(min(o_lamp.rgb * 0.5, vec3(1.0)), 1.0);\n"
+    "  o_lamp.rgb /= 1.0 + 0.9 * max(max(o_lamp.r, max(o_lamp.g, o_lamp.b)) - 0.7, 0.0); o_lamp = vec4(min(o_lamp.rgb * 0.5, vec3(1.0)), 1.0);\n"
     "  float shaft = 0.0;\n"
     "  if (u_rays > 0.0) { for (int i = 0; i < u_steps.z; i++) {\n"
     "      vec4 s = vec4(c * (0.45 + 0.55 * (float(i) + turn) / float(u_steps.z)), 1.0); vec2 g2 = vec2(dot(u_rx, s), dot(u_rz, s)); float h = dot(u_ry, s);\n"
@@ -585,7 +588,7 @@ static const char* FS_HD =
     "      float n = soft(g * 2.2 + vec2(u_time * 0.05, u_time * 0.02)) * 0.65 + soft(g * 5.3 - vec2(u_time * 0.07, 0.0)) * 0.35;\n"
     "      m += u_mist.y * exp(-max(h + 0.05, 0.0) * 8.0) * smoothstep(0.30, 0.72, n) * smoothstep(0.85, 1.35, a); }\n"
     "    x = mix(x, u_mistc, clamp(m, 0.0, 0.7)); }\n"
-    "  vec3 y = x + texture(u_glow, v_uv).rgb * u_grade.y * (1.0 - x * 0.6);\n"
+    "  vec3 y = x + texture(u_glow, v_uv).rgb * u_grade.y * (1.0 - x * 0.6) * (1.0 - 0.75 * smoothstep(0.45, 0.85, max(x.r, max(x.g, x.b))));\n"
     "  float l = dot(y, vec3(0.299, 0.587, 0.114)); y = mix(vec3(l), y, u_grade.x);\n"
     "  y = clamp(y, 0.0, 1.0); y = mix(y, y * y * (3.0 - 2.0 * y), 0.35);\n"
     "  y *= mix(u_tlow, u_thigh, l);\n"         /* shadows cool, lights warm */
@@ -1680,12 +1683,24 @@ void gl_set_smooth(int on) {
 
 /* 0: everything. 1, 2: the light and the water worked out in fewer steps; 3, 4: the 3D's resolution three quarters, half of
  * what is set as well (never below 2x, or what is set). */
+static void full_pass(GLuint prog, GLuint fbo, int w, int h); static void bind_at(GLuint prog, const char* name, int unit, GLuint tex);
 static void rescale(void) {
     int s = g_scale_set, c = g_calm == 3 ? (s * 3 + 3) / 4 : g_calm > 3 ? (s + 1) / 2 : s;
     if (g_calm == 3 && c == s) c--;
     if (c < 2) c = s < 2 ? s : 2;
     static int calm; if (c == g_scale && calm == g_calm) return;
+    GLuint keep = 0; int from = g_fb_shown >= 0 ? g_fb_shown : g_fb_latest;
+    if (g_fb_latest >= 0) from = g_fb_latest;
+    if (from >= 0 && g_fb[from].valid) { keep = g_fb[from].post; g_fb[from].post = 0; }   /* (0 is not deleted) */
     free_fbs(); g_scale = c; calm = g_calm; make_fbs();
+    if (keep) {                                                 /* the last picture, in the new size: until the next is drawn */
+        p_glDisable(GL_DEPTH_TEST); p_glDisable(GL_BLEND); p_glDisable(GL_STENCIL_TEST); p_glColorMaski(0, 1, 1, 1, 1);
+        p_glUseProgram(prog_copy); bind_at(prog_copy, "u_src", 0, keep);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        full_pass(prog_copy, g_fb[0].post_fbo, g_fb3_w, g_fb_h);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0); p_glDeleteTextures(1, &keep);
+        g_fb[0].valid = 1; g_fb_latest = g_fb_shown = 0;
+    }
     fprintf(stderr, "3D at %dx%s, effects' detail %d of 2\n", g_scale, c < s ? " (lowered to keep up)" : "", 2 - (g_calm > 2 ? 2 : g_calm));
 }
 void gl_render_calm(int level) { if (level == g_calm) return; g_calm = level; if (g_ready) rescale(); }
@@ -1910,6 +1925,8 @@ static int lamps_now(const Frame3D* f, const View* v, const World* o, int fresh,
     if (!o->ok || !g_hd2d_lamps) { g_nlamp = 0; return 0; }
     SmLamp sl[48]; int n = smooth_lamps(f->sm_bank, sl, 48, o->unit * 0.16f);
     for (int i = 0; i < g_nlamp; i++) g_lamp[i].seen = 0;
+    { static uint32_t told[64]; static int nt; for (int i = 0; i < n; i++) { int k = 0; while (k < nt && told[k] != sl[i].tex) k++;
+        if (k == nt && nt < 64) { told[nt++] = sl[i].tex; fprintf(stderr, "light: %s %s, texture %08x, size %.3f of the picture\n", place->map[0] ? place->map : "?", sl[i].flame ? "a flame" : "a lamp", sl[i].tex, sl[i].size / o->unit); } } }
     for (int i = 0; i < n; i++) { float a[3], w[3]; view_point(v, sl[i].c, 1, a); view_world(o, a, w); lamp_seen(w, sl[i].size, sl[i].col, sl[i].flame, o->unit); }
     int dusk = place->time == TOD_NIGHT || place->time == TOD_EVENING;
     if (!place->inside && dusk) {                               /* lit windows, from the street */
@@ -2159,6 +2176,11 @@ static void gl_render_(const Frame3D* f) {
             lit.lit[k] += (1.03f - lit.lit[k]) * bright * 0.7f; lit.beam[k] *= 1 - 0.55f * bright;
         }
         lit.glow *= 1 - 0.65f * bright;
+        {   /* a room by day with hardly a window to be seen isn't left in the dark: its own colours, then */
+            static float dim = 0; float want = !place->inside || place->timeless || place->time == TOD_NIGHT ? 0 : nwin == 0 ? 1 : nwin == 1 ? 0.6f : 0;
+            dim += (want - dim) * (fresh ? 1 : 0.02f);
+            for (int k = 0; k < 3; k++) lit.shade[k] += (0.95f - lit.shade[k]) * dim * 0.7f;
+        }
         if (place->inside) for (int k = 0; k < 3; k++) lit.shade[k] *= 1 - fires * (place->timeless ? 0.34f : 0.16f);
         float sl[4], sc[4], spell = spell_now(f, &vw, &wo, place, sl, sc);
         if (spell > 0) {                                        /* first in the row: things stand in its light; all else is a little darker */
@@ -2493,6 +2515,7 @@ static void gl_render_(const Frame3D* f) {
     p_glUniform1i(uniform_at(prog_post, "u_ao"), 3);
     p_glActiveTexture(GL_TEXTURE4); p_glBindTexture(GL_TEXTURE_2D, fb->lampb); p_glBindSampler(4, 0);
     p_glUniform1i(uniform_at(prog_post, "u_div"), g_ao_div); p_glUniform1f(uniform_at(prog_post, "u_bright"), hd ? bright : 0);
+    p_glUniform1f(uniform_at(prog_post, "u_most"), place->timeless || place->time == TOD_NIGHT ? 3.0f : 2.2f);
     p_glUniform1i(uniform_at(prog_post, "u_lamps"), 4);
     p_glUniform1f(uniform_at(prog_post, "u_lampk"), place->inside ? 1.5f : place->time == TOD_NIGHT ? 0.62f : 0.85f);
     p_glUniform1i(uniform_at(prog_post, "u_shade"), shade);

@@ -43,7 +43,7 @@ extern int (*smooth_window_name)(uint32_t param);            /* a texture that i
 void smooth_tex(int bank, int id, uint32_t param, uint32_t pal, int32_t roll);   /* roll: how far its texture is moved along (by the texture matrix) */
 int smooth_windows(int bank, SmWindow* out, int max, float middle[3], int fresh);   /* middle: of the room; fresh: a new place, forget the old ones */
 /* Flames and lamps: small things drawn all in the colours of fire (or called so), wherever they are. */
-typedef struct { float c[3], size, col[3]; int flame; } SmLamp;     /* in the eye's space */
+typedef struct { float c[3], size, col[3]; int flame; uint32_t tex; } SmLamp;     /* in the eye's space */
 extern int (*smooth_fire_name)(uint32_t param);
 int smooth_lamps(int bank, SmLamp* out, int max, float biggest);
 void smooth_pos(int bank, int id, const int32_t m[16]);       /* the position matrix it is drawn with */
