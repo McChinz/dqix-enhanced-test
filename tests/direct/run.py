@@ -431,6 +431,15 @@ def main():
     ok &= subprocess.run([f"{d}/s"]).returncode == 0
     sh("gcc", "-O2", "-fsigned-char", f"-I{ROOT}/runtime", f"{HERE}/place.c", f"{ROOT}/runtime/place.c", "-o", f"{d}/p")
     ok &= subprocess.run([f"{d}/p"]).returncode == 0
+    for cpu, own in ((9, []), (7, ["-DARM7", "-DINTERP7"])):   # the interpreter's table against asking one kind after another
+        said = []
+        for plain in ([], ["-DINTERP_PLAIN"]):
+            for cc in ("gcc", "clang"):
+                sh(cc, "-O2", "-w", "-fsigned-char", "-ffp-contract=off", "-DDQIX_DIRECT", f"-DRUN_IT=interp{cpu}_run", *own, *plain,
+                   f"-I{ROOT}/runtime", f"{HERE}/interp.c", f"{ROOT}/runtime/interp.c", "-o", f"{d}/i")
+                said.append(subprocess.run([f"{d}/i", "20000"], check=True, capture_output=True).stdout)
+        assert len(said[0]) == 340000 and said.count(said[0]) == 4, f"the ARM{cpu}'s interpreters differ"
+        print(f"interpreter, ARM{cpu}: 20000 programs, the same four ways")
     sh("gcc", "-O2", f"-I{ROOT}/runtime", f"{HERE}/steady.c", "-o", f"{d}/st")
     subprocess.run([f"{d}/st"], check=True)
     sh("gcc", "-O2", "-fsigned-char", f"-I{ROOT}/runtime", f"{HERE}/pivot.c", f"{ROOT}/runtime/pivot.c", "-o", f"{d}/v", "-lm")
