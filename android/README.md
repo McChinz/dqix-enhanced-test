@@ -39,7 +39,8 @@ the water, then a lower 3D resolution; it comes back when there is time to spare
 pictures a second (60 is full speed), then the milliseconds for the game, its 2D, the 3D's drawing calls and the graphics chip,
 and the 3D resolution (-1 to -4: how much was given up). Under 16.7 ms is in time. The log has the same figures ("speed:").
 
-**See-through** cuts away what stands between the camera and the hero, except the ground. On by default here.
+**See-through** cuts away what stands between the camera and the hero, except the ground. On by default here. It is only for the hero while he can walk: a scene is left
+alone, people are never cut, and a wall with nothing behind it stays.
 
 **Smooth models** (on here by default) rounds the characters' and monsters' angular outlines while the game
 runs. It adds no detail the models don't have, and leaves boxes and unlit scenery alone. Turn it off if something looks

@@ -54,6 +54,7 @@ extern int (*smooth_water_name)(uint32_t param);
 int smooth_water_look(int bank, int outside);                 /* once per picture; how many polygons of it there are */
 int smooth_is_water(int bank, int id);
 int smooth_tint(int bank, int id, float rgba[4]);             /* a polygon's mean colour as drawn, and how much of it is there */
+int smooth_hero_there(int bank, const int32_t proj[16]);      /* is a cel-shaded model (the hero) in the middle of the game's own view? 0: only elsewhere, -1: none anywhere */
 float smooth_bright(int bank);                                /* how bright the scenery is by itself, 0 to 1; below 0: not known */
 /* Does a polygon stand between the camera and the hero (points of him, in the eye's space)? It must be able to: not the
  * ground he walks on. How many of the points it hides; -1: it may never be cut away. unit: the picture's height at his place. */

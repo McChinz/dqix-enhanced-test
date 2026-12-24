@@ -186,8 +186,9 @@ static const char* FS_POLY =
     "uniform vec3 u_toon[32];\n"
     "uniform int u_toonsoft; uniform vec3 u_toons[32];\n"   /* smooth shading: the toon table blurred, read between its entries */
     "void main() {\n"
+    "  if (u_cuts == 2 && 1.0 / gl_FragCoord.w >= u_cut.w) discard;\n"      /* 2: only what is cut away, far behind it all: it stays where there is nothing behind */
     "  if (u_cuts != 0 && 1.0 / gl_FragCoord.w < u_cut.w) { vec2 q = gl_FragCoord.xy - u_cut.xy; float r = length(vec2(q.x, q.y * 0.86)) / u_cut.z;\n"
-    "    ivec2 g = ivec2(gl_FragCoord.xy) & 3; if (r < 0.72 + 0.28 * (float((g.x * 5 + g.y * 9 + g.x * g.y * 2) & 15) + 0.5) / 16.0) discard; }\n"
+    "    ivec2 g = ivec2(gl_FragCoord.xy) & 3; if ((r < 0.72 + 0.28 * (float((g.x * 5 + g.y * 9 + g.x * g.y * 2) & 15) + 0.5) / 16.0) == (u_cuts == 1)) discard; }\n"
     /* distance (in pixels) to each of the triangle's edges that is also an edge of
      * the DS polygon: pixels within one DS pixel of one are edge-marking candidates */
     "  vec3 bary = v_bary * SL_IN, gx = dFdx(bary), gy = dFdy(bary);\n"
@@ -233,6 +234,7 @@ static const char* FS_POLY =
     "  o_color = vec4(vec3(c) / 31.0, fa);\n"                  /* straight colour and alpha, like the DS's buffer */
     "  o_attr = vec4(v_attr.z, v_attr.w, eflag, u_scene == 6 ? 0.94 : float(u_scene) * 0.2);\n"   /* alpha: over half: something is here; 1 scenery, 0.94 water, 0.8 a cel-shaded model, 0.6 flat (FS_AO) */
     "  gl_FragDepth = u_wbuf != 0 ? clamp((1.0 / gl_FragCoord.w) / 4096.0, 0.0, 1.0) : gl_FragCoord.z;\n"
+    "  if (u_cuts == 2) gl_FragDepth = 0.99998 + gl_FragDepth * 5e-6;\n"
     "}\n";
 
 static const char* VS_QUAD =
@@ -2076,14 +2078,19 @@ static float spell_now(const Frame3D* f, const View* v, const World* o, const Pl
 /* See-through: how far what hides the hero is cut away (0 to 1), eased. The drawn polygons between the camera and him count. */
 static float cut_now(const Frame3D* f, const Place* place, float unit) {
     static float now; float cam[3], pt[4][3], up[3]; int hid[4] = { 0 }, any = 0;
-    if (g_see_through && !place->battle && pivot_base() && g_pivot_dist > 0 && smooth_up(f->sm_bank, up)) {
-        pivot_eye(cam, pt[0]);
+    /* only for the hero, in the middle where the game keeps him while he walks. In a scene the camera looks at others, or he
+     * stands elsewhere: nothing is cut then (what is open already stays open while he talks where he stood) */
+    static int kept; int there = pivot_base() ? smooth_hero_there(f->sm_bank, pivot_base()) : 0, play = pivot_play();
+    int his = play ? there != 0 : kept && there == 1;
+    if (his && g_see_through && !place->battle && pivot_base() && g_pivot_dist > 0 && smooth_up(f->sm_bank, up)) {
+        pivot_eye(cam, pt[0]); smooth_texel = gpu3d_texel;
         static const float H[4] = { 0, 0.045f, 0.085f, -0.03f };
         for (int i = 3; i >= 0; i--) for (int k = 0; k < 3; k++) pt[i][k] = pt[0][k] + up[k] * H[i] * unit;
         for (int i = 0; i < f->n; i++) if (f->order[i]->sm) for (int j = 0; j < 4; j++) if (!hid[j]) hid[j] = smooth_hides(f->sm_bank, f->order[i]->sm, cam, (const float (*)[3])&pt[j], 1, unit) > 0;
         any = hid[0] + hid[1] + hid[2] + hid[3] >= 2;
     }
-    now += ((any ? 1.0f : 0.0f) - now) * (any ? 0.22f : 0.10f);
+    kept = play ? any : kept && his;
+    now += ((any ? 1.0f : 0.0f) - now) * (any ? 0.22f : his ? 0.10f : 0.35f);
     if (!any && now < 0.02f) now = 0;
     return now;
 }
@@ -2383,6 +2390,11 @@ static void gl_render_(const Frame3D* f) {
             p_glStencilFunc(GL_ALWAYS, ST_SOLID, 0xFF);
             p_glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
             p_glDrawArrays(prim, b->first, b->count);
+            if (b->cut && !b->depth_eq) {                       /* see-through never opens onto nothing (black): there the wall stays */
+                p_glUniform1i(loc_cuts, 2);
+                p_glDrawArrays(prim, b->first, b->count);
+                p_glUniform1i(loc_cuts, b->cut);
+            }
             continue;
         }
         /* a translucent polygon's solid pixels (alpha 31: most of a textured model with

@@ -75,8 +75,8 @@ def models(scene=False):
     w(0xC8, n10((-.4, -.6, -.7))); w(0xCC, 0x7FFF)
     w(0xC0, (20 | 14 << 5 | 8 << 10) | (9 | 8 << 5 | 10 << 10) << 16); w(0xC4, 0)
     texels = "static const u16 TEXELS[] = {0x8000};\n"
-    if scene in ("town", "room", "cave", "lake", "spell", "valley", "hall", "deck"):
-        real, scene = scene, "town" if scene in ("lake", "spell", "valley") else "room" if scene in ("hall", "deck") else scene
+    if scene in ("town", "room", "cave", "lake", "spell", "valley", "hall", "deck", "hide", "away"):
+        real, scene = scene, "town" if scene in ("lake", "spell", "valley") else "room" if scene in ("hall", "deck", "hide", "away") else scene
         """A little town as the DS would draw it: textured, no light on it; a cel-shaded hero in the middle; a window's box over it."""
         rnd = random.Random(4)
         def tex(fn):
@@ -174,8 +174,8 @@ def models(scene=False):
         def torch(x, z, y=0):
             use(5); spun(x, z, 5, ((.05, y + .75), (.05, y)))
             use(6); quad([(x - .2, y + 1.3, z), (x + .2, y + 1.3, z), (x + .2, y + .7, z), (x - .2, y + .7, z)], [(0, 0), (1, 0), (1, 1), (0, 1)])
-        def person(x, z):
-            use(7); quad([(x - .4, 1.1, z), (x + .4, 1.1, z), (x + .4, 0, z), (x - .4, 0, z)], [(0, 0), (1, 0), (1, 1), (0, 1)])
+        def person(x, z, y=0):
+            use(7); quad([(x - .4, y + 1.1, z), (x + .4, y + 1.1, z), (x + .4, y, z), (x - .4, y, z)], [(0, 0), (1, 0), (1, 1), (0, 1)])
         if scene == "cave":
             matrix(2, rot(.62, 0, (0, -.7, -9))); w(0xA4, 0x1F80C0 | 3 << 24); use(0)
             for i in range(-5, 5):
@@ -188,7 +188,7 @@ def models(scene=False):
             matrix(2, rot(.75, 0, (0, -.9, -8.2))); w(0xA4, 0x1F80C0 | 3 << 24)
             use(0)
             for i in range(-4, 4):
-                for j in range(-3, 3): quad([(i, 0, j), (i + 1, 0, j), (i + 1, 0, j + 1), (i, 0, j + 1)], [(i / 2, j / 2), (i / 2 + .5, j / 2), (i / 2 + .5, j / 2 + .5), (i / 2, j / 2 + .5)])
+                for j in range(-3, 0 if real in ("hide", "away") else 3): quad([(i, 0, j), (i + 1, 0, j), (i + 1, 0, j + 1), (i, 0, j + 1)], [(i / 2, j / 2), (i / 2 + .5, j / 2), (i / 2 + .5, j / 2 + .5), (i / 2, j / 2 + .5)])
             use(1)
             for i in range(-4, 4, 2):
                 if i != 0: quad([(i, 2.4, -3), (i + 2, 2.4, -3), (i + 2, 0, -3), (i, 0, -3)], [(0, 0), (1, 0), (1, 1), (0, 1)])
@@ -207,6 +207,8 @@ def models(scene=False):
             for a in (1.65, 2.75):
                 for b in (-.55, .25): box(a, a + .1, 0, .55, b, b + .1)
             box(-3.6, -2.4, 0, .9, -2.9, -2.3)
+            if real in ("hide", "away"): box(-1.6, 1.6, -.9, 2.1, 1, 1.2)   # a wall between him and the camera, and no floor before it
+            if real == "hide" and "person" in sys.argv: person(.45, 1.3, .7)
             if real == "deck":
                 for n, a, b in ((3, -1, 1), (4, -2.2, -1), (4, 1, 2.2)):
                     use(n); quad([(a, .01, -3), (b, .01, -3), (b, .01, 3), (a, .01, 3)], [(0, 0), (1, 0), (1, 3), (0, 3)])
@@ -273,7 +275,7 @@ def models(scene=False):
             for (r0, y0), (r1, y1) in zip(rings, rings[1:]):
                 for i in range(n):
                     for a, r, y in ((i, r0, y0), (i + 1, r0, y0), (i + 1, r1, y1), (i, r1, y1)):
-                        an = 2 * pi * a / n; w(0x84, n10((cos(an) * .9, .4 if y > .8 else 0, sin(an) * .9))); vtx((r * cos(an), y, .2 + r * sin(an)))
+                        an = 2 * pi * a / n; w(0x84, n10((cos(an) * .9, .4 if y > .8 else 0, sin(an) * .9))); vtx((r * cos(an) - (2.6 if real == "away" else 0), y, .2 + r * sin(an)))
         if real == "spell":                                     # a burst: see-through, in the colours of ice
             w(0x104, 0)
             for k, (r, c) in enumerate(((1.3, (10, 22, 31)), (.8, (20, 29, 31)))):
@@ -355,7 +357,7 @@ def models(scene=False):
 
 def make_rom(path, high, overlay, naming=False, model=False):
     d = tempfile.mkdtemp(prefix="direct_")
-    open(f"{d}/models.h", "w").write(models("deck" if model == 10 else "hall" if model == 9 else "valley" if model == 8 else "spell" if model == 7 else "lake" if model == 6 else "cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
+    open(f"{d}/models.h", "w").write(models("away" if model == 12 else "hide" if model == 11 else "deck" if model == 10 else "hall" if model == 9 else "valley" if model == 8 else "spell" if model == 7 else "lake" if model == 6 else "cave" if model == 5 else "room" if model == 4 else "town" if model == 3 else model == 2))
     h = ["-DHIGH"] if high else []
     sh("clang", *FLAGS, *(["-DNAMING"] if naming else []), *(["-DMODELS"] if model else []), f"-I{d}", "-c", f"{HERE}/arm9.c", "-o", f"{d}/a.o")
     sh("clang", *FLAGS, *h, "-x", "assembler-with-cpp", "-c", f"{HERE}/start.s", "-o", f"{d}/s.o")
@@ -384,7 +386,7 @@ def main():
     random.seed(9)
     overlay = bytes(random.choice(b"abcd") for _ in range(3000)) + bytes(500)
     if len(sys.argv) > 2:
-        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 10 if "deck" in sys.argv[3:] else 9 if "hall" in sys.argv[3:] else 8 if "valley" in sys.argv[3:] else 7 if "spell" in sys.argv[3:] else 6 if "lake" in sys.argv[3:] else 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
+        make_rom(sys.argv[2], True, overlay, "naming" in sys.argv[3:], 12 if "away" in sys.argv[3:] else 11 if "hide" in sys.argv[3:] else 10 if "deck" in sys.argv[3:] else 9 if "hall" in sys.argv[3:] else 8 if "valley" in sys.argv[3:] else 7 if "spell" in sys.argv[3:] else 6 if "lake" in sys.argv[3:] else 5 if "cave" in sys.argv[3:] else 4 if "room" in sys.argv[3:] else 3 if "town" in sys.argv[3:] else 2 if "scenery" in sys.argv[3:] else "models" in sys.argv[3:]); return 0
     ok = True
     def check(name, got, want):
         nonlocal ok

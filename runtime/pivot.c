@@ -35,6 +35,11 @@ static float g_pitch, g_speed, g_up[3] = { 0, 1, 0 };          /* the tilt, how 
 static int32_t g_base[16]; static int g_have_base;
 
 int pivot_on(void) { return fabsf(g_pitch) > 0.0004f; }
+int pivot_play(void) {
+    static int test = -2;                                      /* tests: DQIX_PLACE is somewhere to walk, unless DQIX_SCENE=1 */
+    if (test == -2) test = getenv("DQIX_SCENE") ? !atoi(getenv("DQIX_SCENE")) : getenv("DQIX_PLACE") ? 1 : -1;
+    return test >= 0 ? test : input_free();
+}
 void pivot_reset(void) { g_pitch = g_speed = 0; }
 const int32_t* pivot_base(void) { return g_have_base ? g_base : NULL; }
 

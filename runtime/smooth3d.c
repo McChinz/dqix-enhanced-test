@@ -292,6 +292,20 @@ float smooth_hero(int bank, const int32_t P[16]) {
     }
     return n > 1e-3 ? (float)(n / s) : 0;
 }
+int smooth_hero_there(int bank, const int32_t P[16]) {
+    const Bank* b = &g_bank[bank & 1]; int here = 0, all = 0;
+    for (int i = 0; i < b->n; i++) {
+        const Pol* p = &b->p[i];
+        if (!p->persp || !p->seen || p->mode != 2) continue;
+        float c[3] = { 0, 0, 0 };
+        for (int k = 0; k < p->nv; k++) for (int j = 0; j < 3; j++) c[j] += p->eye[k][j] / (float)p->nv;
+        float w = (c[2] * (float)P[11] + (float)P[15]) / 4096;
+        if (!(w > 0.01f)) continue;
+        float x = c[0] * (float)P[0] / 4096 / w * 128, y = c[1] * (float)P[5] / 4096 / w * 96 + 8;
+        all++; here += x * x / (14 * 14) + y * y / (26 * 26) < 1;
+    }
+    return here >= 4 ? 1 : all >= 4 ? 0 : -1;
+}
 typedef struct { uint32_t key; float col[3], avg[4]; int32_t roll; uint8_t used, kind, blue, rolls, seen, other; int next, wait, last; } Fire;   /* kind: 1 a lamp, 2 a flame */
 #define FIRES 1024
 static Fire g_fire[FIRES]; static int g_nfire, g_fturn;
@@ -442,6 +456,22 @@ int smooth_hides(int bank, int id, const float cam[3], const float pt[][3], int 
         for (int j = 0; j < 3; j++) { u[j] = p->eye[1][j] - p->eye[0][j]; v[j] = p->eye[p->nv - 1][j] - p->eye[0][j]; }
         f[0] = u[1] * v[2] - u[2] * v[1]; f[1] = u[2] * v[0] - u[0] * v[2]; f[2] = u[0] * v[1] - u[1] * v[0];
         if (fabsf(dot(f, p->up)) > 0.55f * lu * sqrtf(dot(f, f))) return -1;
+    }
+    if (p->nv == 4 && (p->tex >> 26 & 7)) {                      /* a person: a flat picture, its rows level with the screen's whichever way the camera turns, see-through round it. Never cut */
+        float w = 0, h = 0; int level = 0;
+        for (int k = 0; k < 4; k++) {
+            const float *a = p->eye[k], *q = p->eye[(k + 1) & 3]; float x = fabsf(q[0] - a[0]), y = fabsf(q[1] - a[1]), z = fabsf(q[2] - a[2]);
+            if (x > 0 && y < 0.03f * x && z < 0.03f * x) { level++; w = fmaxf(w, x); } else h = fmaxf(h, sqrtf(x * x + y * y + z * z));
+        }
+        if (level == 2 && w < 0.45f * unit && h < 0.45f * unit && smooth_texel) {
+            static const float AT[5][2] = { { 0.04f, 0.04f }, { 0.96f, 0.04f }, { 0.04f, 0.96f }, { 0.96f, 0.96f }, { 0.5f, 0.55f } }; int clear[5] = { 0 };
+            for (int k = 0; k < 5; k++) {
+                float u = AT[k][0], v = AT[k][1], uv[2]; uint16_t col = 0; uint8_t al = 0;
+                for (int c = 0; c < 2; c++) uv[c] = (p->at[0][3 + c] * (1 - u) + p->at[1][3 + c] * u) * (1 - v) + (p->at[3][3 + c] * (1 - u) + p->at[2][3 + c] * u) * v;
+                smooth_texel(p->tex, p->pal, (int)floorf(uv[0] * 16), (int)floorf(uv[1] * 16), &col, &al); clear[k] = al < 4;
+            }
+            if (clear[0] + clear[1] + clear[2] + clear[3] >= 2 && !clear[4]) return -1;
+        }
     }
     int n = 0;
     for (int i = 0; i < npt; i++) {
