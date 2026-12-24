@@ -1732,10 +1732,10 @@ static char g_speed[120];
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <unistd.h>
-#include <sched.h>
+#include <sys/syscall.h>
 /* Not on the slowest cores (they are for saving power, and several times slower): this thread carries the whole game. */
 static void fast_cores(void) {
-    long f[32], low = 0, top = 0; int n = 0, kept = 0; cpu_set_t set; CPU_ZERO(&set);
+    long f[32], low = 0, top = 0; int n = 0, kept = 0; unsigned long set = 0;
     for (; n < 32; n++) {
         char p[100]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", n);
         FILE* h = fopen(p, "r"); if (!h) break;
@@ -1743,8 +1743,8 @@ static void fast_cores(void) {
         fclose(h);
         if (!n || f[n] < low) low = f[n]; if (f[n] > top) top = f[n];
     }
-    for (int i = 0; i < n; i++) if (f[i] > low) { CPU_SET(i, &set); kept++; }
-    int ok = kept > 1 && sched_setaffinity(gettid(), sizeof set, &set) == 0;
+    for (int i = 0; i < n; i++) if (f[i] > low) { set |= 1ul << i; kept++; }
+    int ok = kept > 1 && syscall(__NR_sched_setaffinity, 0, sizeof set, &set) == 0;
     fprintf(stderr, "speed: %d cores, %ld to %ld MHz; the game keeps to the %d faster ones: %s\n", n, low / 1000, top / 1000, kept, ok ? "yes" : "no");
 }
 static void hint_frame(double ms) {
