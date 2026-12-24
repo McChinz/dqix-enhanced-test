@@ -40,6 +40,7 @@
 #include "research.h"
 #include "frontend.h"
 #include "gl_render.h"
+#include "steady.h"
 #include "discord.h"
 #include "music.h"
 #include "transmog.h"
@@ -177,6 +178,12 @@ static int g_scale3d = 4;                                         /* Enhanced's 
 extern void (*g_report_capture)(uint32_t out[2][256 * 192]);
 extern void (*g_report_perf)(FILE* f);
 static void perf_write(FILE* f);
+static int g_show_speed, g_steady =                          /* McChinz Mods > Show the speed, Keep it smooth (steady_frame) */
+#ifdef DQIX_MOBILE
+    1;
+#else
+    0;
+#endif
 static int g_classic = 1;       /* Classic: the DS's own 3D renderer, exact; Enhanced: 3D on the GPU at 1-4x */
 extern int g_comp_gl;
 static int g_paused, g_turbo;   /* Game > Pause, Game > Fast forward (latched) */
@@ -895,6 +902,8 @@ static void settings_load(void) {
         else if (!strcmp(key, "hd2d_water")) g_hd2d_water = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_mist")) g_hd2d_mist = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_battle")) g_hd2d_battle = atoi(val) != 0;
+        else if (!strcmp(key, "keep_smooth")) g_steady = atoi(val) != 0;
+        else if (!strcmp(key, "show_speed")) g_show_speed = atoi(val) != 0;
         else if (!strcmp(key, "see_through")) g_see_through = atoi(val) != 0;
         else if (!strcmp(key, "hd2d_clouds")) g_hd2d_clouds = atoi(val) != 0;
         else if (!strcmp(key, "free_camera")) g_freecam = atoi(val) != 0;
@@ -986,7 +995,7 @@ static void settings_save(void) {
     fprintf(f, "# enhanced above 1x: shadows, glows and light with soft edges as a smooth gradient: 0 or 1\n");
     fprintf(f, "smooth_models = %d\n", g_smooth_models != 0);
     fprintf(f, "hd2d_look = %d\n", g_hd2d);
-    fprintf(f, "hd2d_water = %d\nhd2d_mist = %d\nhd2d_battle = %d\nsee_through = %d\n", g_hd2d_water != 0, g_hd2d_mist != 0, g_hd2d_battle != 0, g_see_through != 0);
+    fprintf(f, "hd2d_water = %d\nhd2d_mist = %d\nhd2d_battle = %d\nsee_through = %d\nkeep_smooth = %d\nshow_speed = %d\n", g_hd2d_water != 0, g_hd2d_mist != 0, g_hd2d_battle != 0, g_see_through != 0, g_steady != 0, g_show_speed != 0);
     fprintf(f, "free_camera = %d\nfree_camera_flip = %d\n", g_freecam != 0, g_freecam_flip != 0);
     fprintf(f, "hd2d_blur = %d\n", g_hd2d_blur != 0);
     fprintf(f, "hd2d_lamps = %d\nhd2d_air = %d\nhd2d_clouds = %d\n", g_hd2d_lamps != 0, g_hd2d_motes != 0, g_hd2d_clouds != 0);
@@ -1713,10 +1722,84 @@ static unsigned g_perf_pos;
 static uint64_t g_perf_end;                                  /* end of the previous frame (after pacing) */
 static double ticks_ms(uint64_t t) { return (double)t * 1000.0 / (double)g_perf_freq; }
 
+/* Keep it smooth: where the graphics chip can't draw a picture in time, leave out some of the look's detail, then lower the
+ * 3D's resolution, a step at a time (gl_render_calm); and go back up once there is plenty of time left. Pictures that are late
+ * because of the game itself change nothing here: less detail wouldn't help. The log says what took the time. */
+static int g_calm_now;
+static char g_speed[120];
+/* Android 13 and later: tell the system what each picture took and how long it may take, so it gives this thread a fast core
+ * at the speed it needs instead of saving power until pictures are late. */
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <unistd.h>
+static void hint_frame(double ms) {
+    static int st; static void* ses; static int (*report)(void*, int64_t);
+    if (!st) {
+        st = -1;
+        void* so = dlopen("libandroid.so", RTLD_NOW); if (!so) return;
+        void* (*mgr)(void) = (void* (*)(void))dlsym(so, "APerformanceHint_getManager");
+        void* (*make)(void*, const int32_t*, size_t, int64_t) = (void* (*)(void*, const int32_t*, size_t, int64_t))dlsym(so, "APerformanceHint_createSession");
+        report = (int (*)(void*, int64_t))dlsym(so, "APerformanceHint_reportActualWorkDuration");
+        void* m = mgr ? mgr() : NULL; int32_t me = (int32_t)gettid();
+        if (m && make && report) ses = make(m, &me, 1, 13000000);   /* (of 16.7 ms: some to spare) */
+        if (ses) st = 1;
+        fprintf(stderr, "speed: the system's performance hints: %s\n", ses ? "on" : "not there");
+    }
+    if (st > 0 && ms > 0) report(ses, (int64_t)(ms * 1e6));
+}
+#else
+static void hint_frame(double ms) { (void)ms; }
+#endif
+static void steady_frame(const PerfRec* r) {
+    static double busy, gl, d2, pres, gpu, all; static int n, late, ngpu, said; static uint64_t t0, last_say;
+    uint64_t now = SDL_GetPerformanceCounter();
+    if (r->fast || !g_gl || g_hidden || (t0 && ticks_ms(now - t0) > 4000)) { t0 = 0; n = 0; }   /* (fast forward, a menu: not counted) */
+    if (!t0 || !n) { t0 = now; busy = gl = d2 = pres = gpu = all = 0; n = late = ngpu = 0; if (r->fast || !g_gl || g_hidden) return; n = 1; return; }
+    double t = r->busy + r->present;
+    hint_frame(t);
+    if (t > 250) return;                                         /* (loading) */
+    busy += r->busy; gl += r->gl; d2 += r->d2; pres += r->present; all += t; late += t > 17.5; n++;
+    if (g_gl_gpu_ms >= 0) { gpu += g_gl_gpu_ms; ngpu++; }
+    double span = ticks_ms(now - t0);
+    if (span < 1000) return;
+    double k = 1.0 / (n - 1), fps = (n - 1) * 1000.0 / span, chip = ngpu ? gpu / ngpu : -1, game = (busy - gl - d2) * k, draw = (gl + pres) * k;
+    double part = (double)late * k;
+    char c[24] = "?"; if (chip >= 0) snprintf(c, sizeof c, "%.1f", chip);
+    char step[8] = ""; if (g_calm_now) snprintf(step, sizeof step, " -%d", g_calm_now);
+    snprintf(g_speed, sizeof g_speed, "%.0f fps   game %.1f   2D %.1f   3D %.1f   chip %s ms   %dx%s", fps, game, d2 * k, draw, c, gl_render_scale_now(), step);
+    static Steady st; int was = g_calm_now;
+    if (!g_steady || g_classic) memset(&st, 0, sizeof st); else steady_step(&st, part, chip, draw);
+    g_calm_now = st.step;
+    if (g_calm_now != was) gl_render_calm(g_calm_now);
+    if (said < 400 && (g_calm_now != was || !last_say || ticks_ms(now - last_say) > (part > 0.1 ? 5000 : 60000))) {
+        said++; last_say = now;
+        fprintf(stderr, "speed: %.1f fps, %d of %d late; ms each: game %.1f, 2D %.1f, 3D %.1f, showing %.1f, the graphics chip %.1f; 3D %dx (set %dx), step %d%s\n",
+                fps, late, n - 1, game, d2 * k, gl * k, pres * k, chip, gl_render_scale_now(), gl_render_scale(), g_calm_now, g_calm_now != was ? " (changed)" : "");
+    }
+    t0 = now; busy = gl = d2 = pres = gpu = all = 0; n = 1; late = ngpu = 0;
+}
+/* ...and on the screen, small, at the top (where the battle log is, while that is not up) */
+static const uint8_t* speed_draw(int w, int h, int* r, int* lw, int* lh) {
+    static uint32_t rgb[900 * 48]; static uint8_t out[900 * 48 * 4]; static char was[120]; static int ww, wh, tw, th;
+    r[0] = r[1] = r[2] = r[3] = 0;
+    if (!g_show_speed || !g_speed[0] || !text_ready()) { was[0] = 0; return NULL; }
+    float px = h * 0.026f; if (px < 14) px = 14; if (px > 30) px = 30;
+    int fresh = strcmp(was, g_speed) || ww != w || wh != h;
+    if (fresh) {
+        snprintf(was, sizeof was, "%s", g_speed); ww = w; wh = h;
+        tw = text_width(px, was) + 16; if (tw > 900) tw = 900; th = (int)(px * 1.5f);
+        for (int i = 0; i < tw * th; i++) rgb[i] = 0x101010;
+        text_draw(rgb, tw, th, 8, (int)(px * 0.15f), px, 0xFFFFFF, was);
+        for (int i = 0; i < tw * th; i++) { uint32_t c = rgb[i]; out[i * 4] = (uint8_t)(c >> 16); out[i * 4 + 1] = (uint8_t)(c >> 8); out[i * 4 + 2] = (uint8_t)c; out[i * 4 + 3] = c == 0x101010 ? 150 : 255; }
+    }
+    r[0] = (w - tw) / 2; r[1] = 2; r[2] = tw; r[3] = th; *lw = tw; *lh = th;
+    return fresh ? out : NULL;
+}
+
 static void perf_write(FILE* f) {
     fprintf(f, "mode: %s\n", g_classic ? "classic (DS 3D renderer)" : "enhanced (3D on the GPU)");
     fprintf(f, "renderer: %s\n", g_gl ? gl_renderer_name() : "software (no OpenGL 3.3)");
-    if (g_gl && !g_classic) fprintf(f, "3D resolution: %dx\n", gl_render_scale());
+    if (g_gl && !g_classic) fprintf(f, "3D resolution: %dx, drawn at %dx (keep it smooth: %s, step %d)\n", gl_render_scale(), gl_render_scale_now(), g_steady ? "on" : "off", g_calm_now);
     fprintf(f, "audio: %s\n\n", g_audio ? "on" : "off");
     fprintf(f, "Per frame, in ms. A frame must take under 16.7 ms in total (busy + present) to keep full speed.\n");
     fprintf(f, "busy = all work for the frame: game = game code, 2d = 2D layers, gl = 3D on the GPU, upload = new textures (inside gl),\n");
@@ -1768,7 +1851,7 @@ static void report_window_shot(int w, int h) {
  * is on screen, nothing personal (no names, addresses or Wi-Fi ID). */
 static void settings_save(void);
 static void report_display(const char* dir) {
-    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "free_camera", "free_camera_flip", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "hd2d_water", "hd2d_mist", "hd2d_battle", "see_through", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
+    static const char* KEEP[] = { "mode", "render_scale", "smooth_textures", "smooth_models", "smooth_scenery", "scenery_shading", "hd2d_look", "hd2d_blur", "free_camera", "free_camera_flip", "keep_smooth", "hd2d_lamps", "hd2d_air", "hd2d_clouds", "hd2d_water", "hd2d_mist", "hd2d_battle", "see_through", "outlines", "soft_shadows", "smooth_shading", "hd_text", "widescreen_popout", "window_scale", "layout",
         "single_screen", "small_screen_corner", "small_screen_size", "small_screen_hidden", "small_screen_opacity", "swap_screens",
         "second_window", "second_window_fullscreen", "walk_any_direction", "fullscreen", "dslite_filter", "lcd_colors", "pixel_grid",
         "motion_blur", "backlight", "screen_gap", "console", "integer_scaling", "actual_size" };
@@ -2575,6 +2658,9 @@ static void present_gl(void) {
         int lr[4] = { 0, 0, 0, 0 };                             /* the battle log in the same corner, unless the enemy info is up */
         const uint8_t* lg = r[2] > 0 ? NULL : battle_log_draw(w, h, lr);
         if (lg) { int lw, lh; battle_log_layer_size(&lw, &lh); gl_set_log(lg, lw, lh); }
+        static int speed_up; int sw, sh, sr[4]; const uint8_t* sp;
+        if (lr[2] > 0 || r[2] > 0) speed_up = 0;
+        else if ((sp = speed_draw(w, h, sr, &sw, &sh)) || (speed_up && sr[2] > 0)) { if (sp) { gl_set_log(sp, sw, sh); speed_up = 1; } memcpy(lr, sr, sizeof lr); }
         for (int i = 0; i < 4; i++) v.log[i] = (float)lr[i];
     }
     {   /* playing together: the chat box (not in screenshots or reports: those draw again without it) */
@@ -2706,6 +2792,7 @@ static void menu_sync(void) {
     for (int i = 0; i < 3; i++) { menu_check(MI_HD2D0 + i, g_hd2d == i); menu_enable(MI_HD2D0 + i, g_gl && !g_classic); }
     for (int i = 0; i < 3; i++) { menu_check(MI_PLACE0 + i, place_override() == i); menu_enable(MI_PLACE0 + i, g_gl && !g_classic && g_hd2d); }
     menu_check(MI_HD2D_LAMPS, g_hd2d_lamps != 0); menu_check(MI_HD2D_MOTES, g_hd2d_motes != 0); menu_check(MI_HD2D_CLOUDS, g_hd2d_clouds != 0);
+    menu_check(MI_STEADY, g_steady != 0); menu_enable(MI_STEADY, g_gl && !g_classic); menu_check(MI_SHOW_SPEED, g_show_speed != 0); menu_enable(MI_SHOW_SPEED, g_gl != 0);
     menu_check(MI_HD2D_WATER, g_hd2d_water != 0); menu_check(MI_HD2D_MIST, g_hd2d_mist != 0); menu_check(MI_HD2D_BATTLE, g_hd2d_battle != 0);
     for (int i = MI_HD2D_WATER; i <= MI_HD2D_BATTLE; i++) menu_enable(i, g_gl && !g_classic && g_hd2d);
     menu_check(MI_SEE_THROUGH, g_see_through != 0); menu_enable(MI_SEE_THROUGH, g_gl && !g_classic);
@@ -5136,6 +5223,8 @@ static void do_action(int id) {
     case MI_HD2D_MOTES: g_hd2d_motes = !g_hd2d_motes; notice("Dust, leaves, fireflies, embers: %s", g_hd2d_motes ? "on" : "off"); break;
     case MI_HD2D_WATER: g_hd2d_water = !g_hd2d_water; notice("Water: %s", g_hd2d_water ? "on" : "off (as the DS draws it)"); break;
     case MI_HD2D_MIST: g_hd2d_mist = !g_hd2d_mist; notice("Mist and light rays: %s", g_hd2d_mist ? "on" : "off"); break;
+    case MI_STEADY: g_steady = !g_steady; notice("Keep it smooth: %s", g_steady ? "on" : "off"); break;
+    case MI_SHOW_SPEED: g_show_speed = !g_show_speed; notice("Show the speed: %s", g_show_speed ? "on" : "off"); break;
     case MI_HD2D_BATTLE: g_hd2d_battle = !g_hd2d_battle; notice("Spells light up the battle: %s", g_hd2d_battle ? "on" : "off"); break;
     case MI_SEE_THROUGH: g_see_through = !g_see_through; notice("See-through: %s", g_see_through ? "on" : "off"); break;
     case MI_HD2D_CLOUDS: g_hd2d_clouds = !g_hd2d_clouds; notice("Cloud shadows: %s", g_hd2d_clouds ? "on" : "off"); break;
@@ -5882,6 +5971,8 @@ void frontend_frame_here(void) {
     if (!g_audio) sound_discard();
     g_perf_end = SDL_GetPerformanceCounter();
     pr->wait = (float)ticks_ms(g_perf_end - t_wait); pr->fast = (uint8_t)g_fast;
+    { static int env = -2; if (env == -2) { const char* e = getenv("DQIX_STEADY"); env = e ? atoi(e) : -1; } if (env >= 0) g_steady = env; }   /* tests */
+    steady_frame(pr);
     g_perf_pos++;
     g_fps_frames++;
     if (g_win && now - g_fps_t0 > g_perf_freq) {

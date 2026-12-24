@@ -375,6 +375,29 @@ int smooth_tint(int bank, int id, float c[4]) {
     c[3] = e->avg[3] * (float)p->alpha / 31;
     return c[3] > 0;
 }
+/* How bright the scene is by itself, 0 to 1: its scenery's own colours, each by the room it takes up in the picture. */
+float smooth_bright(int bank) {
+    const Bank* b = &g_bank[bank & 1]; double sum = 0, all = 0, whole = 0; int looks = 0;
+    if (!smooth_texel) return -1;
+    for (int i = 0; i < b->n; i++) {
+        const Pol* p = &b->p[i];
+        if (!p->persp || p->mode == 2 || !p->seen || p->alpha < 16) continue;
+        float u[3], v[3], f[3], c[3] = { 0, 0, 0 }; double at = 0;
+        for (int j = 0; j < 3; j++) { u[j] = p->eye[p->nv - 2][j] - p->eye[0][j]; v[j] = p->eye[p->nv - 1][j] - p->eye[p->nv == 4 ? 1 : 0][j]; }
+        for (int k = 0; k < p->nv; k++) for (int j = 0; j < 3; j++) c[j] += p->eye[k][j] / (float)p->nv;
+        f[0] = u[1] * v[2] - u[2] * v[1]; f[1] = u[2] * v[0] - u[0] * v[2]; f[2] = u[0] * v[1] - u[1] * v[0];
+        float r = sqrtf(dot(c, c)); if (!(r > 0)) continue;
+        double k = fabs((double)dot(f, c)) / ((double)r * r * r); if (!(k > 0)) continue;
+        if (k > 1) k = 1;                                       /* (one that runs past the eye) */
+        whole += k;
+        const Fire* e = fire_of(p, &looks); if (!e || !(e->avg[3] > 0)) continue;       /* (its texture not there yet) */
+        float top[3] = { 0, 0, 0 };
+        for (int j = 0; j < 3; j++) { for (int q = 0; q < p->nv; q++) top[j] += p->at[q][j] / (31.0f * (float)p->nv); }
+        at = fmax(top[0], fmax(top[1], top[2]));
+        all += k; sum += k * fmin(at, 1) * (e->avg[0] * 0.30 + e->avg[1] * 0.55 + e->avg[2] * 0.15);
+    }
+    return all > whole * 0.7 ? (float)(sum / all) : -1;
+}
 static int crosses(const float* o, const float* d, const float* a, const float* b, const float* c) {   /* the way from o along d (0 to 1) through a triangle (Moller-Trumbore) */
     float e1[3], e2[3], p[3], t[3], q[3];
     for (int k = 0; k < 3; k++) { e1[k] = b[k] - a[k]; e2[k] = c[k] - a[k]; t[k] = o[k] - a[k]; }

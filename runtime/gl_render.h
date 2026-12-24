@@ -90,4 +90,7 @@ int gl_read_3d(uint8_t* out, int* w, int* h);
 typedef struct { double render_ms, upload_ms; int uploads, polys; long upload_texels; } GlStats;
 extern GlStats g_gl_stats;
 const char* gl_renderer_name(void);
-int gl_render_scale(void);
+int gl_render_scale(void);                            /* the 3D resolution as set */
+int gl_render_scale_now(void);                        /* ...and as drawn (lower when it can't keep up: gl_render_calm) */
+void gl_render_calm(int level);                       /* 0 everything .. 4: less and less detail, to be quick */
+extern float g_gl_gpu_ms;                             /* what the last picture took the graphics chip; below 0: not known */

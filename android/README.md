@@ -32,6 +32,13 @@ outdoors) gets waves, reflections, glitter and foam; there is haze in the distan
 and light in shafts; spells light up the battle. Each has a switch. If a place is taken for the wrong kind, say so in
 the same menu (kept in `places.txt`). The log says what it had to work with ("3D look").
 
+A place that is bright by itself (white stone, gold trim) gets less of the lamps, sun and glow, so it doesn't burn out.
+
+**Keep it smooth** (on by default here) gives up detail wherever the graphics can't keep up: first fewer steps in the light and
+the water, then a lower 3D resolution; it comes back when there is time to spare. **Show the speed** puts a line at the top:
+pictures a second (60 is full speed), then the milliseconds for the game, its 2D, the 3D's drawing calls and the graphics chip,
+and the 3D resolution (-1 to -4: how much was given up). Under 16.7 ms is in time. The log has the same figures ("speed:").
+
 **See-through** cuts away what stands between the camera and the hero, except the ground. On by default here.
 
 **Smooth models** (on here by default) rounds the characters' and monsters' angular outlines while the game

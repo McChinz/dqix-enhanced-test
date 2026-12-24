@@ -82,6 +82,7 @@ void gpu3d_texel(uint32_t param, uint32_t pal, int s, int t, uint16_t* color, ui
     X(GLint, glGetUniformLocation, (GLuint, const GLchar*)) \
     X(void, glUniform1i, (GLint, GLint)) \
     X(void, glUniform1f, (GLint, GLfloat)) \
+    X(void, glUniform4i, (GLint, GLint, GLint, GLint, GLint)) \
     X(void, glUniform2f, (GLint, GLfloat, GLfloat)) \
     X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, glUniform1fv, (GLint, GLsizei, const GLfloat*)) \
@@ -120,6 +121,45 @@ static int load_gl(void) {
 #undef X
     return 1;
 }
+/* Where a uniform is: asked once per program and name (the names are all literals), not hundreds of times a picture. */
+static GLint uniform_at(GLuint prog, const char* name) {
+    static struct { const char* name; GLuint prog; GLint at; } seen[1024];
+    unsigned h = (unsigned)(((uintptr_t)name >> 1) * 31 + prog * 977u) & 1023;
+    for (int i = 0; i < 1024; i++, h = (h + 1) & 1023) {
+        if (seen[h].name == name && seen[h].prog == prog) return seen[h].at;
+        if (!seen[h].name) { seen[h].name = name; seen[h].prog = prog; return seen[h].at = p_glGetUniformLocation(prog, name); }
+    }
+    return p_glGetUniformLocation(prog, name);
+}
+
+/* What the graphics chip itself needs for a picture (its own clock, where it has one): g_gl_gpu_ms, below 0 if not known. */
+float g_gl_gpu_ms = -1;
+static struct { int ok; void (APIENTRY* gen)(GLsizei, GLuint*); void (APIENTRY* begin)(GLenum, GLuint); void (APIENTRY* end)(GLenum);
+                void (APIENTRY* get)(GLuint, GLenum, GLuint*); GLuint q[2][8]; uint8_t out[2][8]; int at[2], open; float ms[2]; } gt;
+static void gpu_clock_init(void) {
+    if (!SDL_GL_ExtensionSupported("GL_EXT_disjoint_timer_query") && !SDL_GL_ExtensionSupported("GL_ARB_timer_query")) return;
+    gt.gen = (void (APIENTRY*)(GLsizei, GLuint*))gl_proc("glGenQueries"); gt.begin = (void (APIENTRY*)(GLenum, GLuint))gl_proc("glBeginQuery");
+    gt.end = (void (APIENTRY*)(GLenum))gl_proc("glEndQuery"); gt.get = (void (APIENTRY*)(GLuint, GLenum, GLuint*))gl_proc("glGetQueryObjectuiv");
+    if (!gt.gen || !gt.begin || !gt.end || !gt.get) return;
+    gt.gen(16, gt.q[0]); gt.ok = p_glGetError() == GL_NO_ERROR; gt.open = -1;
+}
+#define GL_TIME_ELAPSED_ 0x88BF
+static void gpu_clock(int what) {                               /* 0: the 3D, 1: putting it on the screen; -1: done */
+    if (!gt.ok) return;
+    if (gt.open >= 0) { gt.end(GL_TIME_ELAPSED_); gt.out[gt.open][gt.at[gt.open]] = 1; gt.at[gt.open] = (gt.at[gt.open] + 1) & 7; gt.open = -1; }
+    if (what < 0) return;
+    for (int i = 0; i < 8; i++) {                               /* (the oldest first; never waits for one) */
+        int k = (gt.at[what] + i) & 7; GLuint done = 0, ns = 0;
+        if (!gt.out[what][k]) continue;
+        gt.get(gt.q[what][k], 0x8867 /* available */, &done); if (!done) break;
+        gt.get(gt.q[what][k], 0x8866 /* result */, &ns); gt.out[what][k] = 0; gt.ms[what] = (float)ns / 1e6f; g_gl_gpu_ms = gt.ms[0] + gt.ms[1];
+    }
+    if (gt.out[what][gt.at[what]]) return;                      /* all under way */
+    gt.begin(GL_TIME_ELAPSED_, gt.q[what][gt.at[what]]); gt.open = what;
+}
+/* A picture about to be drawn over whole: a phone's chip then needn't fetch the old one first. */
+static void (APIENTRY* p_invalidate)(GLenum, GLsizei, const GLenum*);
+static void drawn_over(int n) { static const GLenum A[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 }; if (p_invalidate) p_invalidate(GL_FRAMEBUFFER, n, A); }
 
 #define VTX_FLOATS 18                    /* floats per vertex sent to the GPU */
 
@@ -211,19 +251,20 @@ static const char* FS_POST =
     "uniform float u_ow;\n"                       /* outline width in pixels of this picture; 0: the DS's own rule */
     "uniform int u_fog; uniform int u_fog_alpha_only; uniform vec4 u_fogcol; uniform float u_fogtab[32];\n"
     "uniform int u_fogoff; uniform int u_fogshift; uniform int u_wbuf;\n"
-    "uniform sampler2D u_ao; uniform int u_shade; uniform float u_hd;\n"
+    "uniform sampler2D u_ao; uniform int u_shade, u_div; uniform float u_hd, u_bright;\n"
     "uniform vec3 u_cshade, u_clit, u_cbeam; uniform vec4 u_how; uniform int u_inside; uniform sampler2D u_lamps; uniform float u_lampk;\n"   /* how: the shadows' depth, the relief's, and where it is lit from (x) */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
     "  vec4 c = texelFetch(u_color, p, 0); vec4 at = texelFetch(u_attr, p, 0);\n"
     /* scenery shading: the 4x4 pattern averaged away, without reaching over to something nearer or farther */
     "  if (u_shade != 0 && at.a > (u_hd > 0.0 ? 0.7 : 0.9)) {\n"
-    "    ivec2 h = p / 2, hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, w = 0.0; vec4 s = vec4(0.0); vec3 fire = vec3(0.0);\n"
-    "    float slope = fwidth(d0) * 6.0 + 1e-6 + (1.0 - d0) * (u_wbuf != 0 ? 0.0 : 0.02) + (u_wbuf != 0 ? d0 * 0.02 : 0.0);\n"
-    "    for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {\n"
-    "      ivec2 q = clamp(h + ivec2(x, y), ivec2(0), hs - 1);\n"
-    "      float k = max(1.0 - abs(texelFetch(u_depth, min(q * 2, fs - 1), 0).r - d0) / slope, 0.0) + 1e-4;\n"
+    "    ivec2 hs = textureSize(u_ao, 0), fs = textureSize(u_depth, 0); float d0 = texelFetch(u_depth, p, 0).r, w = 0.0; vec4 s = vec4(0.0); vec3 fire = vec3(0.0);\n"
+    "    float slope = fwidth(d0) * float(3 * u_div) + 1e-6 + (1.0 - d0) * (u_wbuf != 0 ? 0.0 : 0.02) + (u_wbuf != 0 ? d0 * 0.02 : 0.0);\n"
+    "    vec2 at2 = vec2(p) / float(u_div); ivec2 h = ivec2(floor(at2)); vec2 fr = at2 - vec2(h);\n"   /* (its pixel q is this picture's q * u_div) */
+    "    for (int i = 0; i < 4; i++) { ivec2 o = ivec2(i & 1, i >> 1), q = min(h + o, hs - 1); vec2 g = mix(1.0 - fr, fr, vec2(o));\n"
+    "      float k = g.x * g.y * (max(1.0 - abs(texelFetch(u_depth, min(q * u_div, fs - 1), 0).r - d0) / slope, 0.0) + 1e-3);\n"
     "      s += texelFetch(u_ao, q, 0) * k; fire += texelFetch(u_lamps, q, 0).rgb * k; w += k; }\n"
+    "    if (w < 1e-6) { s = texelFetch(u_ao, h, 0); fire = texelFetch(u_lamps, h, 0).rgb; w = 1.0; }\n"
     "    s /= w; float me = at.a > 0.9 ? 1.0 : 0.45;\n"
     "    c.rgb *= mix(1.0, s.r, me);\n"
     "    vec3 raw = c.rgb;\n"
@@ -232,7 +273,7 @@ static const char* FS_POST =
     "      float lit = clamp(s.b * 2.0 - 1.0, 0.0, 1.0); lit = smoothstep(-0.05, 0.7, lit) * mix(1.0, s.g, u_how.x);\n"
     "      if (u_inside != 0) lit = s.b * mix(0.45, 1.0, s.g);\n"
     "      vec3 sun = mix(u_cshade, u_clit, lit);\n"
-    "      float own = dot(c.rgb, vec3(0.299, 0.587, 0.114)); sun = mix(sun, max(sun, vec3(1.0)), smoothstep(0.78, 0.92, own));\n"   /* what is nearly white glows by itself: lit windows, lamps */
+    "      float own = dot(c.rgb, vec3(0.299, 0.587, 0.114)); sun = mix(sun, max(sun, vec3(1.0)), smoothstep(0.78, 0.92, own) * (1.0 - u_bright));\n"   /* what is nearly white glows by itself: lit windows, lamps */
     "      c.rgb *= mix(vec3(1.0), sun, u_hd * me);\n"
     "      if (at.a > 0.97) { ivec2 q = clamp(p + ivec2(u_how.z < 0.0 ? -1 : u_how.z > 0.0 ? 1 : 0, 1) * max(u_scale * 5 / 8, 1), ivec2(0), fs - 1);\n"
     "        if (texelFetch(u_attr, q, 0).a > 0.9 && abs(texelFetch(u_depth, q, 0).r - d0) < slope * 2.0) {\n"
@@ -241,6 +282,9 @@ static const char* FS_POST =
     "      vec3 lamp = raw * fire * (2.0 / w) * u_lampk * (at.a > 0.9 ? 1.0 : 0.8); lamp *= 1.0 - smoothstep(0.62, 0.85, dot(raw, vec3(0.299, 0.587, 0.114)));\n"
     "      float lm = max(lamp.r, max(lamp.g, lamp.b)); if (lm > 0.002) { c.rgb += lamp / (1.0 + lm * 0.6); float top = max(c.r, max(c.g, c.b)); if (top > 0.72) c.rgb *= (0.72 + 0.23 * (1.0 - exp(-(top - 0.72) * 2.5))) / top; }\n"   /* lamps and fires, on top */
     "      c.rgb += u_cbeam * s.a * (u_inside != 0 ? 0.30 : 1.0) * u_hd * (1.0 - c.rgb * 0.7);\n"
+    /* no light burns a surface out: near white it only comes closer to white, in its own colour */
+    "      float t0 = max(raw.r, max(raw.g, raw.b)), t1 = max(c.r, max(c.g, c.b)), knee = 0.80;\n"
+    "      if (t1 > knee) { float t2 = knee + 0.19 * (1.0 - exp(-(t1 - knee) / 0.30)); c.rgb *= max(t2, min(t0, t1)) / t1; }\n"
     "      c.rgb = min(c.rgb, vec3(1.0));\n"
     "    }\n"
     "  }\n"
@@ -304,24 +348,38 @@ static const char* FS_POST =
  * occlusion), g whether the sun reaches it (a short walk towards the sun), b how much the surface faces the sun. The post
  * pass blurs it and puts it under the fog and the outlines. All its lengths are a fixed part of the picture.
  * The attributes' alpha says what a pixel is: 1 scenery, 0.8 a cel-shaded model, 0.6 flat (windows, pictures), 0 nothing. */
+/* The light's 4x4 pattern averaged away (at its own, smaller size), without reaching over to something nearer or farther. */
+static const char* FS_AOB =
+    "#version 330 core\n"
+    "in vec2 v_uv; layout(location = 0) out vec4 o_color; layout(location = 1) out vec4 o_lamp;\n"
+    "uniform sampler2D u_ao; uniform sampler2D u_lamps; uniform sampler2D u_depth; uniform int u_wbuf, u_div, u_lit;\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy), hs = textureSize(u_ao, 0) - 1, fs = textureSize(u_depth, 0) - 1; float d0 = texelFetch(u_depth, min(p * u_div, fs), 0).r, w = 0.0;\n"
+    "  o_color = vec4(1.0, 1.0, 0.75, 0.0); o_lamp = vec4(0.0); if (d0 >= 0.99999) return;\n"
+    "  float dx = min(abs(texelFetch(u_depth, min((p + ivec2(1, 0)) * u_div, fs), 0).r - d0), abs(d0 - texelFetch(u_depth, max(p - ivec2(1, 0), ivec2(0)) * u_div, 0).r));\n"
+    "  float dy = min(abs(texelFetch(u_depth, min((p + ivec2(0, 1)) * u_div, fs), 0).r - d0), abs(d0 - texelFetch(u_depth, max(p - ivec2(0, 1), ivec2(0)) * u_div, 0).r));\n"
+    "  float slope = (dx + dy) * 3.0 + 1e-6 + (1.0 - d0) * (u_wbuf != 0 ? 0.0 : 0.02) + (u_wbuf != 0 ? d0 * 0.02 : 0.0); vec4 s = vec4(0.0); vec3 fire = vec3(0.0);\n"
+    "  for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {\n"
+    "    ivec2 q = clamp(p + ivec2(x, y), ivec2(0), hs);\n"
+    "    float k = max(1.0 - abs(texelFetch(u_depth, min(q * u_div, fs), 0).r - d0) / slope, 0.0) + 1e-4;\n"
+    "    s += texelFetch(u_ao, q, 0) * k; if (u_lit != 0) fire += texelFetch(u_lamps, q, 0).rgb * k; w += k; }\n"
+    "  o_color = s / w; o_lamp = vec4(fire / w, 1.0); }\n";
 static const char* FS_AO =
     "#version 330 core\n"
     "in vec2 v_uv; layout(location = 0) out vec4 o_color; layout(location = 1) out vec4 o_lamp;\n"
-    "uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform float u_px;\n"
+    "uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf, u_div; uniform ivec4 u_steps; uniform float u_px;\n"
     "uniform vec2 u_zw; uniform vec2 u_xy; uniform vec4 u_sun; uniform float u_rim;\n"
     "uniform int u_inside, u_nwin; uniform vec4 u_wc[6]; uniform vec3 u_wh[6], u_wv[6], u_wn[6], u_wb[6];\n"   /* a room's windows: middle and strength, half width, half height, into the room, their light's way */
     /* z = zw.x * w + zw.y; x, y = ndc * w * xy; sun: towards it (x right, y up, z away), w 1: wanted */
     "uniform int u_nl; uniform vec4 u_lp[8], u_lc[8];\n"      /* flames and lamps: where and how far they reach; their colour, and 1: things stand in its light */
     "uniform vec4 u_cx, u_cz, u_cloud;\n"                       /* the ground's x and z from here (in clouds); cloud: how dark, how far they have drifted */
-    "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
-    "float soft(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
-    "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
+    "uniform sampler2D u_noise; float soft(vec2 p) { vec2 i = floor(p), f = p - i; return texture(u_noise, (i + f * f * (3.0 - 2.0 * f) + 0.5) / 256.0).r; }\n"   /* (random dots, blended by the chip: one look instead of four sums) */
     "uniform vec4 u_rx, u_rz, u_ry; uniform float u_rays;\n"      /* light in shafts: a place across the light's way (x, z: the same all along a ray of it), its height, how strong */
     "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (u_wbuf != 0) return d * 4096.0;\n"
     "  float k = d * 2.0 - 1.0 - u_zw.x; return u_zw.y / (abs(k) < 1e-7 ? -1e-7 : k); }\n"
     "vec3 at(ivec2 q, vec2 sz) { float w = dist(q); vec2 n = (vec2(q) + 0.5) / sz * 2.0 - 1.0; return vec3(n * u_xy * w, w); }\n"
     "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy) * 2, isz = textureSize(u_depth, 0); vec2 sz = vec2(isz); p = min(p, isz - 1);\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy) * u_div, isz = textureSize(u_depth, 0); vec2 sz = vec2(isz); p = min(p, isz - 1);\n"
     "  vec4 a = texelFetch(u_attr, p, 0); o_color = vec4(1.0, 1.0, 0.75, 0.0); o_lamp = vec4(0.0);\n"
     "  if (a.a < (u_sun.w > 0.5 ? 0.7 : 0.9) || texelFetch(u_depth, p, 0).r >= 0.99999) return;\n"
     "  vec3 c = at(p, sz);\n"
@@ -335,32 +393,32 @@ static const char* FS_AO =
     "  float R = u_px * 2.0 / sz.y * u_xy.y * c.z;\n"      /* the reach, in the game's own units there */
     "  ivec2 g = ivec2(gl_FragCoord.xy) & 3; float turn = float((g.x * 5 + g.y * 9 + g.x * g.y * 2) & 15) / 16.0;\n"
     "  float occ = 0.0;\n"
-    "  for (int i = 0; i < 12; i++) {\n"
-    "    float t = (float(i) + turn) / 12.0, an = (float(i) + turn) * 2.39996;\n"
+    "  for (int i = 0; i < u_steps.x; i++) {\n"
+    "    float t = (float(i) + turn) / float(u_steps.x), an = (float(i) + turn) * 2.39996;\n"
     "    ivec2 q = p + ivec2(vec2(cos(an), sin(an)) * u_px * sqrt(t) + 0.5);\n"
     "    if (q.x < 0 || q.y < 0 || q.x >= isz.x || q.y >= isz.y) continue;\n"
     "    vec3 v = at(q, sz) - c; float vv = dot(v, v), f = max(1.0 - vv / (R * R), 0.0);\n"
     "    occ += f * max(dot(v, n) / sqrt(vv + 1e-12) - 0.15, 0.0);\n"
     "  }\n"
-    "  o_color.r = clamp(1.0 - occ / 12.0 * 2.6, 0.45, 1.0);\n"
+    "  o_color.r = clamp(1.0 - occ / float(u_steps.x) * 2.6, 0.45, 1.0);\n"
     "  if (u_sun.w < 0.5) return;\n"
     "  for (int i = 0; i < u_nl; i++) {\n"
     "    vec3 d = u_lp[i].xyz - c; float far = length(d), k = far / u_lp[i].w; if (k >= 1.0) continue;\n"
     "    d /= far + 1e-6; k = 1.0 - k * k; k = k * k * (0.25 + 0.75 * max(dot(n, d) * 0.75 + 0.25, 0.0)) * (0.35 + 0.65 / (1.0 + 6.0 * far * far / (u_lp[i].w * u_lp[i].w)));\n"
     "    if (u_lc[i].w > 0.5 && dot(n, d) > 0.05) {\n"           /* something between here and the flame */
     "      float len = min(far * 0.8, R * 4.0); vec3 o = c + n * R * 0.08;\n"
-    "      for (int j = 0; j < 8; j++) { vec3 v = o + d * len * (float(j) + 0.3 + turn) / 8.0; if (v.z <= 0.0) break;\n"
+    "      for (int j = 0; j < u_steps.y; j++) { vec3 v = o + d * len * (float(j) + 0.3 + turn) / float(u_steps.y); if (v.z <= 0.0) break;\n"
     "        ivec2 q = ivec2(floor((v.xy / (u_xy * v.z) * 0.5 + 0.5) * sz)); if (q.x < 0 || q.y < 0 || q.x >= isz.x || q.y >= isz.y) break;\n"
     "        float gap = v.z - dist(q); if (gap > R * 0.06 && gap < len * 0.5 && texelFetch(u_attr, q, 0).a > 0.7) { k *= 0.35; break; } }\n"
     "    }\n"
     "    o_lamp.rgb += u_lc[i].rgb * k;\n"
     "  }\n"
-    "  o_lamp = vec4(min(o_lamp.rgb * 0.5, vec3(1.0)), 1.0);\n"
+    "  o_lamp.rgb /= 1.0 + 0.45 * max(o_lamp.r, max(o_lamp.g, o_lamp.b)); o_lamp = vec4(min(o_lamp.rgb * 0.5, vec3(1.0)), 1.0);\n"
     "  float shaft = 0.0;\n"
-    "  if (u_rays > 0.0) { for (int i = 0; i < 10; i++) {\n"
-    "      vec4 s = vec4(c * (0.45 + 0.55 * (float(i) + turn) / 10.0), 1.0); vec2 g2 = vec2(dot(u_rx, s), dot(u_rz, s)); float h = dot(u_ry, s);\n"
+    "  if (u_rays > 0.0) { for (int i = 0; i < u_steps.z; i++) {\n"
+    "      vec4 s = vec4(c * (0.45 + 0.55 * (float(i) + turn) / float(u_steps.z)), 1.0); vec2 g2 = vec2(dot(u_rx, s), dot(u_rz, s)); float h = dot(u_ry, s);\n"
     "      shaft += smoothstep(0.55, 0.74, soft(g2) * 0.72 + soft(g2 * 2.7 + 11.0) * 0.28) * (1.0 - smoothstep(0.30, 0.75, h)) * smoothstep(-0.25, 0.0, h); }\n"
-    "    shaft *= u_rays / 10.0; }\n"
+    "    shaft *= u_rays / float(u_steps.z); }\n"
     "  if (u_cloud.x > 0.0) {\n"
     "    vec2 g2 = vec2(dot(u_cx, vec4(c, 1.0)), dot(u_cz, vec4(c, 1.0))) + u_cloud.yz;\n"
     "    float m = soft(g2) * 0.62 + soft(g2 * 2.3 + 7.0) * 0.27 + soft(g2 * 5.1 + 3.0) * 0.11; o_color.g = 1.0 - u_cloud.x * smoothstep(0.50, 0.68, m);\n"
@@ -410,7 +468,7 @@ static const char* FS_WATER =
     "#version 330 core\n"
     "in vec2 v_uv; out vec4 o_color; uniform sampler2D u_src; uniform sampler2D u_attr; uniform sampler2D u_depth; uniform int u_wbuf; uniform vec2 u_zw; uniform vec2 u_xy;\n"
     "uniform vec4 u_wx, u_wz; uniform vec3 u_ax, u_ay, u_az;\n"   /* the world's x and z of a place (in units, and off by the drift), and its axes, as seen */
-    "uniform float u_time, u_unit, u_amount, u_px; uniform vec3 u_sky, u_shine, u_shinec; uniform int u_nl; uniform vec4 u_lp[8], u_lc[8];\n"
+    "uniform float u_time, u_unit, u_amount, u_px; uniform vec3 u_sky, u_shine, u_shinec; uniform int u_nl; uniform vec4 u_lp[8], u_lc[8]; uniform int u_far, u_foam;\n"
     "float dist(ivec2 q) { float d = texelFetch(u_depth, q, 0).r; if (d >= 0.99999) return 1e6; if (u_wbuf != 0) return d * 4096.0;\n"
     "  float k = d * 2.0 - 1.0 - u_zw.x; return u_zw.y / (abs(k) < 1e-7 ? -1e-7 : k); }\n"
     "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
@@ -431,20 +489,20 @@ static const char* FS_WATER =
     "  x *= mix(vec3(0.80, 0.90, 0.97), vec3(1.12), smoothstep(0.35, 0.72, h0));\n"
     "  vec3 r = reflect(v, normalize(mix(u_ay, n, 0.55))), r1 = reflect(v, n); float f = 0.20 + 0.75 * pow(1.0 - max(-dot(v, n), 0.0), 2.4);\n"
     "  vec3 m = u_sky; float hit = 0.0, len = u_unit * 0.05;\n"
-    "  vec3 q = c + u_ay * u_unit * 0.006; float step0 = u_unit * 0.018;\n"
-    "  for (int i = 0; i < 26; i++) { q += r * step0 * 1.0; step0 *= 1.13; if (q.z <= 0.0) break;\n"
+    "  vec3 q = c + u_ay * u_unit * 0.006; float step0 = u_unit * 0.018 * 26.0 / float(u_far);\n"
+    "  for (int i = 0; i < u_far; i++) { q += r * step0 * 1.0; step0 *= 1.13; if (q.z <= 0.0) break;\n"
     "    vec2 u = q.xy / (u_xy * q.z) * 0.5 + 0.5; if (u.x < 0.0 || u.y < 0.0 || u.x > 1.0 || u.y > 1.0) break;\n"
     "    ivec2 t = min(ivec2(u * sz), isz - 1); float kt = texelFetch(u_attr, t, 0).a; if (kt < 0.7) continue; float gap = q.z - dist(t);\n"
     "    if (gap > 0.0 && gap < step0 * 2.2 + u_unit * 0.02 && !(kt > 0.92 && kt < 0.96)) { vec2 ed = min(u, 1.0 - u); \n"
     "      vec3 lo = q - r * step0 / 1.13, hi = q; for (int j = 0; j < 4; j++) { vec3 mi = (lo + hi) * 0.5; ivec2 tm = clamp(ivec2((mi.xy / (u_xy * mi.z) * 0.5 + 0.5) * sz), ivec2(0), isz - 1); if (mi.z > dist(tm)) { hi = mi; t = tm; } else lo = mi; }\n"
-    "      hit = smoothstep(0.0, 0.07, min(ed.x, ed.y)) * (1.0 - float(i) / 40.0); m = mix(u_sky, texelFetch(u_src, t, 0).rgb, hit); break; } }\n"
+    "      hit = smoothstep(0.0, 0.07, min(ed.x, ed.y)) * (1.0 - float(i) / float(u_far) * 0.65); m = mix(u_sky, texelFetch(u_src, t, 0).rgb, hit); break; } }\n"
     "  x = mix(x, m, clamp(f * (hit > 0.0 ? 1.25 : 0.85), 0.0, 0.85));\n"
     /* glitter: only the waves that happen to face the right way; and each lamp's own trail */
     "  float gl = pow(max(dot(r1, u_shine), 0.0), 26.0) * smoothstep(0.55, 0.80, soft(g * 58.0 + vec2(u_time * 2.1, -u_time * 1.6))) * smoothstep(0.42, 0.7, h0); x += u_shinec * gl * calm * 1.7;\n"
     "  for (int i = 0; i < u_nl; i++) { vec3 d = u_lp[i].xyz - c; float far = length(d); x += u_lc[i].rgb * pow(max(dot(r1, d / far), 0.0), 34.0) * 0.55 / (1.0 + far * far / (u_unit * u_unit) * 3.0); }\n"
     /* foam where it meets the land */
     "  float land = 0.0, all = 0.0; float rad = u_px * u_unit / w * 0.55;\n"
-    "  for (int i = 0; i < 26; i++) { float a = float(i) * 2.39996; ivec2 t = clamp(p + ivec2(vec2(cos(a), sin(a)) * rad * sqrt((float(i) + 0.5) / 26.0)), ivec2(0), isz - 1);\n"
+    "  for (int i = 0; i < u_foam; i++) { float a = float(i) * 2.39996; ivec2 t = clamp(p + ivec2(vec2(cos(a), sin(a)) * rad * sqrt((float(i) + 0.5) / float(u_foam))), ivec2(0), isz - 1);\n"
     "    all += 1.0; if (texelFetch(u_attr, t, 0).a > 0.97 && abs(dist(t) - w) < u_unit * 0.09) land += 1.0; }\n"
     "  land /= all; float lace = soft(g * 34.0 + vec2(u_time * 0.5, u_time * 0.3)), foam = smoothstep(0.02, 0.42, land) * smoothstep(0.30, 0.62, lace * 0.6 + land * 0.55 + 0.10 * sin(u_time * 1.6 + land * 9.0));\n"
     "  x = mix(x, mix(u_sky, vec3(1.0), 0.55) * clamp(dot(u_shinec, vec3(0.34)), 0.45, 1.0), foam * 0.62);\n"
@@ -486,30 +544,28 @@ static const Light LIGHTS[5] = {
 
 /* The HD-2D look, after the outlines and the fog: glow round bright things, a miniature's blur in front of and behind the
  * hero, richer colours. Its blurs work at a quarter of the size; flat things (windows, letters) take no part in them. */
-static const char* FS_HDOWN =
+static const char* FS_HDOWN =                                  /* the picture at a quarter, and only what is bright in it */
     "#version 330 core\n"
-    "in vec2 v_uv; out vec4 o_color; uniform sampler2D u_src; uniform sampler2D u_attr; uniform int u_bright;\n"
+    "in vec2 v_uv; layout(location = 0) out vec4 o_color; layout(location = 1) out vec4 o_glow; uniform sampler2D u_src; uniform sampler2D u_attr;\n"
     "void main() { ivec2 p = ivec2(gl_FragCoord.xy) * 4, sz = textureSize(u_src, 0) - 1; vec4 s = vec4(0.0);\n"
     "  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { ivec2 q = min(p + ivec2(x, y), sz);\n"
     "    float k = texelFetch(u_attr, q, 0).a; vec4 c = texelFetch(u_src, q, 0); k = (k > 0.5 && k < 0.7) ? 0.0 : c.a; s += vec4(c.rgb * k, k); }\n"
-    "  s /= 16.0;\n"
-    "  if (u_bright != 0) { float m = max(s.r, max(s.g, s.b)); s = vec4(s.rgb * smoothstep(0.62, 1.0, m), 1.0); }\n"
-    "  o_color = s; }\n";
+    "  s /= 16.0; o_color = s; o_glow = vec4(s.rgb * smoothstep(0.62, 1.0, max(s.r, max(s.g, s.b))), 1.0); }\n";
 static const char* FS_HBLUR =
     "#version 330 core\n"
     "in vec2 v_uv; out vec4 o_color; uniform sampler2D u_src; uniform vec2 u_dir;\n"
-    "void main() { vec2 px = u_dir / vec2(textureSize(u_src, 0)); vec4 s = vec4(0.0); float w = 0.0;\n"
-    "  for (int i = -6; i <= 6; i++) { float k = exp(-float(i * i) / 14.0); s += texture(u_src, v_uv + px * float(i)) * k; w += k; }\n"
-    "  o_color = s / w; }\n";
+    "void main() { vec2 px = u_dir / vec2(textureSize(u_src, 0)); vec4 s = texture(u_src, v_uv) * 0.15284;\n"
+    "  s += (texture(u_src, v_uv + px * 1.4467) + texture(u_src, v_uv - px * 1.4467)) * 0.25716;\n"
+    "  s += (texture(u_src, v_uv + px * 3.3780) + texture(u_src, v_uv - px * 3.3780)) * 0.12911;\n"
+    "  s += (texture(u_src, v_uv + px * 5.3134) + texture(u_src, v_uv - px * 5.3134)) * 0.03731;\n"
+    "  o_color = s; }\n";
 static const char* FS_HD =
     "#version 330 core\n"
     "in vec2 v_uv; out vec4 o_color;\n"
     "uniform sampler2D u_src; uniform sampler2D u_attr; uniform sampler2D u_depth; uniform sampler2D u_soft; uniform sampler2D u_glow;\n"
     "uniform int u_wbuf; uniform vec2 u_zw; uniform float u_focus; uniform float u_blur; uniform float u_amount;\n"
     "uniform vec4 u_mist; uniform vec3 u_mistc; uniform vec2 u_xy; uniform vec4 u_wx, u_wy, u_wz; uniform float u_time;\n"   /* mist: far away, near the ground; the hero's distance */
-    "float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }\n"
-    "float soft(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);\n"
-    "  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
+    "uniform sampler2D u_noise; float soft(vec2 p) { vec2 i = floor(p), f = p - i; return texture(u_noise, (i + f * f * (3.0 - 2.0 * f) + 0.5) / 256.0).r; }\n"   /* (random dots, blended by the chip: one look instead of four sums) */
     "uniform vec3 u_grade, u_tlow, u_thigh;\n"         /* grade: colours, glow, corners */
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy); vec4 c = texelFetch(u_src, p, 0); float k = texelFetch(u_attr, p, 0).a;\n"
@@ -1033,7 +1089,7 @@ static GLuint program(const char* vs, const char* fs, int poly) {
 /* ---------------------------------------------------------------- state */
 static int g_scale = 2;
 static GLuint tex_move, tex_layer;
-static GLuint prog_poly, prog_post, prog_ao, prog_hdown, prog_hblur, prog_hd, prog_comp, prog_copy, prog_piece, prog_screen, prog_ghost, prog_ff, prog_ovl;
+static GLuint prog_aob, prog_poly, prog_post, prog_ao, prog_hdown, prog_hblur, prog_hd, prog_comp, prog_copy, prog_piece, prog_screen, prog_ghost, prog_ff, prog_ovl;
 static GLuint ovl_tex; static int ovl_w, ovl_h;                 /* the in-game menu (gl_set_overlay) */
 static GLuint chat_tex; static int chat_w, chat_h;              /* the chat box (gl_set_chat) */
 static GLuint info_tex; static int info_w, info_h;              /* the enemy info panel (gl_set_info) */
@@ -1054,11 +1110,13 @@ static GLuint white_tex;
 
 typedef struct {
     GLuint fbo, color, attr, depth;                            /* polygon pass */
+    GLuint aob_fbo, aob, lampb;                                /* ...smoothed */
     GLuint ao_fbo, ao, lamp;                                         /* scenery shading, at half the size */
     GLuint post_fbo, post;                                     /* after edge marking / fog */
     int valid;
 } Fb3D;
 static Fb3D g_fb[2];
+static GLuint noise_tex, hd_both;                            /* random dots, 256 x 256; the two quarter-size ones together */
 static GLuint hd_tex[6], hd_fbo[6];                          /* the HD-2D look: the picture before it; at a quarter: blurred (2), glow (2); the picture with its water */
 int g_hd2d =
 #ifdef DQIX_MOBILE
@@ -1076,6 +1134,7 @@ int g_see_through =                                            /* what hides the
 int g_hd2d_lamps = 1, g_hd2d_motes = 1, g_hd2d_clouds = 1;           /* its fire and lamp light, its things in the air, its clouds' shadows */
 int g_hd2d_blur = 1;                                           /* HD-2D look: 0 off, 1 soft, 2 full; and its miniature blur */
 static int g_fb_latest = -1, g_fb_shown = -1;                  /* rendered last / visible this frame */
+static int g_calm, g_ao_div = 2, g_ao_w, g_ao_h;               /* how much is left out to be quick (gl_render_calm); the light's size: a part of the picture's */
 static int g_fb_w, g_fb_h;                                     /* one DS screen at scale */
 static int g_wside, g_fb3_w;                                   /* widescreen: DS pixels added each side; 3D / final width at scale */
 static int g_wide_shown = -1;                                  /* the screen composed wide last: 0 top, 1 bottom, -1 none */
@@ -1127,7 +1186,9 @@ static TexEntry* tex_lookup(uint32_t ti, uint32_t pl) {
 GlStats g_gl_stats;
 static char g_gl_name[300];
 const char* gl_renderer_name(void) { return g_gl_name; }
-int gl_render_scale(void) { return g_scale; }
+static int g_scale_set = 2;
+int gl_render_scale(void) { return g_scale_set; }                /* as set */
+int gl_render_scale_now(void) { return g_scale; }
 static double perf_ms(void) { return (double)SDL_GetPerformanceCounter() * 1000.0 / (double)SDL_GetPerformanceFrequency(); }
 
 /* Smooth textures: a see-through texel's colour is never shown, but filtering
@@ -1440,6 +1501,10 @@ static GLuint new_tex(GLint ifmt, int w, int h, GLenum fmt, GLenum type, GLint f
 static void make_fbs(void) {
     g_fb_w = 256 * g_scale; g_fb_h = 192 * g_scale;
     g_fb3_w = (256 + 2 * g_wside) * g_scale;
+    /* the light is soft: half the size does up to 4x, about 400 rows at any scale; fewer when it has to be quick */
+    g_ao_div = (g_scale + 1) / 2 < 2 ? 2 : (g_scale + 1) / 2; g_ao_div += g_calm > 1 ? 2 : g_calm;
+    if (g_ao_div > g_scale && g_scale > 1) g_ao_div = g_scale;
+    g_ao_w = (g_fb3_w + g_ao_div - 1) / g_ao_div; g_ao_h = (g_fb_h + g_ao_div - 1) / g_ao_div;
     for (int i = 0; i < 2; i++) {
         Fb3D* f = &g_fb[i];
         f->color = new_tex(GL_RGBA8, g_fb3_w, g_fb_h, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST);
@@ -1457,13 +1522,14 @@ static void make_fbs(void) {
         p_glGenFramebuffers(1, &f->post_fbo);
         p_glBindFramebuffer(GL_FRAMEBUFFER, f->post_fbo);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->post, 0);
-        f->ao = new_tex(GL_RGBA8, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST);
-        p_glGenFramebuffers(1, &f->ao_fbo);
-        p_glBindFramebuffer(GL_FRAMEBUFFER, f->ao_fbo);
-        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->ao, 0);
-        f->lamp = new_tex(GL_RGBA8, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST);
-        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, f->lamp, 0);
-        p_glDrawBuffers(2, bufs);
+        for (int k = 0; k < 2; k++) {
+            GLuint t[2]; for (int j = 0; j < 2; j++) t[j] = new_tex(GL_RGBA8, g_ao_w, g_ao_h, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST);
+            p_glGenFramebuffers(1, k ? &f->aob_fbo : &f->ao_fbo);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, k ? f->aob_fbo : f->ao_fbo);
+            for (int j = 0; j < 2; j++) p_glFramebufferTexture2D(GL_FRAMEBUFFER, j ? GL_COLOR_ATTACHMENT1 : GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t[j], 0);
+            p_glDrawBuffers(2, bufs);
+            if (k) { f->aob = t[0]; f->lampb = t[1]; } else { f->ao = t[0]; f->lamp = t[1]; }
+        }
         f->valid = 0;
     }
     for (int i = 0; i < 6; i++) {
@@ -1472,6 +1538,16 @@ static void make_fbs(void) {
         p_glGenFramebuffers(1, &hd_fbo[i]);
         p_glBindFramebuffer(GL_FRAMEBUFFER, hd_fbo[i]);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hd_tex[i], 0);
+    }
+    p_glGenFramebuffers(1, &hd_both); p_glBindFramebuffer(GL_FRAMEBUFFER, hd_both);
+    for (int j = 0; j < 2; j++) p_glFramebufferTexture2D(GL_FRAMEBUFFER, j ? GL_COLOR_ATTACHMENT1 : GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hd_tex[1 + 2 * j], 0);
+    { GLenum two[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 }; p_glDrawBuffers(2, two); }
+    if (!noise_tex) {
+        static uint8_t dots[256 * 256 * 4]; uint32_t x = 2463534242u;
+        for (int i = 0; i < 256 * 256; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; memset(dots + i * 4, (int)(x >> 24), 4); }
+        noise_tex = new_tex(GL_RGBA8, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
+        p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, dots);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     }
     final_tex = new_tex(GL_RGBA8, g_fb3_w, g_fb_h * 2, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
     p_glGenFramebuffers(1, &final_fbo);
@@ -1484,10 +1560,10 @@ static void make_fbs(void) {
 static void free_fbs(void) {
     for (int i = 0; i < 2; i++) {
         Fb3D* f = &g_fb[i];
-        GLuint t[6] = { f->color, f->attr, f->depth, f->post, f->ao, f->lamp }, b[3] = { f->fbo, f->post_fbo, f->ao_fbo };
-        p_glDeleteTextures(6, t); p_glDeleteFramebuffers(3, b);
+        GLuint t[8] = { f->color, f->attr, f->depth, f->post, f->ao, f->lamp, f->aob, f->lampb }, b[4] = { f->fbo, f->post_fbo, f->ao_fbo, f->aob_fbo };
+        p_glDeleteTextures(8, t); p_glDeleteFramebuffers(4, b);
     }
-    p_glDeleteTextures(6, hd_tex); p_glDeleteFramebuffers(6, hd_fbo);
+    p_glDeleteTextures(6, hd_tex); p_glDeleteFramebuffers(6, hd_fbo); p_glDeleteFramebuffers(1, &hd_both);
     p_glDeleteTextures(1, &final_tex); p_glDeleteFramebuffers(1, &final_fbo);
     if (held_tex) { p_glDeleteTextures(1, &held_tex); p_glDeleteFramebuffers(1, &held_fbo); held_tex = held_fbo = 0; held_w = held_h = 0; }
 }
@@ -1503,11 +1579,12 @@ int gl_render_max_scale(void) { return g_ready ? max_scale() : GL_MAX_SCALE; }
 
 int gl_render_init(int scale) {
     if (!load_gl()) return 0;
-    g_scale = scale < 1 ? 1 : scale > max_scale() ? max_scale() : scale;
+    gpu_clock_init(); p_invalidate = (void (APIENTRY*)(GLenum, GLsizei, const GLenum*))gl_proc("glInvalidateFramebuffer");
+    g_scale = g_scale_set = scale < 1 ? 1 : scale > max_scale() ? max_scale() : scale;
     prog_poly = program(VS_POLY, FS_POLY, 1);
     prog_post = program(VS_QUAD, FS_POST, 0);
     prog_bit = program(VS_BIT, FS_BIT, 0); prog_water = program(VS_QUAD, FS_WATER, 0);
-    prog_ao = program(VS_QUAD, FS_AO, 0);
+    prog_ao = program(VS_QUAD, FS_AO, 0); prog_aob = program(VS_QUAD, FS_AOB, 0);
     prog_hdown = program(VS_QUAD, FS_HDOWN, 0); prog_hblur = program(VS_QUAD, FS_HBLUR, 0); prog_hd = program(VS_QUAD, FS_HD, 0);
     prog_comp = program(VS_QUAD, FS_COMP, 0);
     prog_copy = program(VS_QUAD, FS_COPY, 0);
@@ -1516,7 +1593,7 @@ int gl_render_init(int scale) {
     prog_ghost = program(VS_QUAD, FS_GHOST, 0);
     prog_ff = program(VS_QUAD, FS_FF, 0);
     prog_ovl = program(VS_QUAD, FS_OVL, 0);
-    if (!prog_poly || !prog_post || !prog_ao || !prog_bit || !prog_water || !prog_hdown || !prog_hblur || !prog_hd || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
+    if (!prog_poly || !prog_post || !prog_ao || !prog_aob || !prog_bit || !prog_water || !prog_hdown || !prog_hblur || !prog_hd || !prog_comp || !prog_copy || !prog_screen || !prog_ghost) return 0;
     p_glGenVertexArrays(1, &vao_poly); p_glBindVertexArray(vao_poly);
     p_glGenBuffers(1, &vbo_poly); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_poly);
     GLsizei stride = VTX_FLOATS * sizeof(float);
@@ -1601,14 +1678,22 @@ void gl_set_smooth(int on) {
     for (int i = 0; i < TEXCACHE; i++) g_texcache[i].hash = 0;   /* decode again */
 }
 
+/* 0: everything. 1, 2: the light and the water worked out in fewer steps; 3, 4: the 3D's resolution three quarters, half of
+ * what is set as well (never below 2x, or what is set). */
+static void rescale(void) {
+    int s = g_scale_set, c = g_calm == 3 ? (s * 3 + 3) / 4 : g_calm > 3 ? (s + 1) / 2 : s;
+    if (g_calm == 3 && c == s) c--;
+    if (c < 2) c = s < 2 ? s : 2;
+    static int calm; if (c == g_scale && calm == g_calm) return;
+    free_fbs(); g_scale = c; calm = g_calm; make_fbs();
+    fprintf(stderr, "3D at %dx%s, effects' detail %d of 2\n", g_scale, c < s ? " (lowered to keep up)" : "", 2 - (g_calm > 2 ? 2 : g_calm));
+}
+void gl_render_calm(int level) { if (level == g_calm) return; g_calm = level; if (g_ready) rescale(); }
 void gl_render_set_scale(int scale) {
     if (scale < 1) scale = 1;
     if (g_ready && scale > max_scale()) scale = max_scale();
-    if (!g_ready || scale == g_scale) return;
-    free_fbs();
-    g_scale = scale;
-    make_fbs();
-    fprintf(stderr, "3D at %dx\n", g_scale);
+    if (!g_ready || scale == g_scale_set) return;
+    g_scale_set = scale; rescale();
 }
 
 /* ---------------------------------------------------------------- 3D frame */
@@ -1664,7 +1749,9 @@ static void gl_vblank(void) {
 static void gl_render_(const Frame3D* f);
 static void gl_render(const Frame3D* f) {
     double t0 = perf_ms();
+    gpu_clock(0);
     gl_render_(f);
+    gpu_clock(-1);
     g_gl_stats.render_ms += perf_ms() - t0;
     g_gl_stats.polys += f->n;
 }
@@ -1840,6 +1927,8 @@ static int lamps_now(const Frame3D* f, const View* v, const World* o, int fresh,
         }
     }
     for (int i = 0; i < g_nlamp; i++) { Lamp* l = &g_lamp[i]; l->w += ((l->seen ? 1.0f : 0.0f) - l->w) * 0.12f; if (!l->seen && l->w < 0.03f) { g_lamp[i--] = g_lamp[--g_nlamp]; } }
+    int trim = 0; for (int i = 0; i < g_nlamp; i++) trim += !g_lamp[i].flame && g_lamp[i].seen;
+    float few = trim > 5 ? 5.0f / (float)trim : 1;              /* a dozen bright yellow things in one place are its trim, not lamps */
     float by = place->inside ? place->timeless || place->time == TOD_NIGHT ? 1.0f : 0.75f : place->time == TOD_NIGHT ? 1.0f : place->time == TOD_EVENING ? 0.6f : place->time == TOD_MORNING ? 0.25f : 0.10f;
     int used[48] = { 0 }, no = 0; float t = (float)(g_frame % 360000) / 60.0f;
     for (; no < MAX_LAMPS; no++) {
@@ -1853,7 +1942,7 @@ static int lamps_now(const Frame3D* f, const View* v, const World* o, int fresh,
         const Lamp* l = &g_lamp[best]; float a[3], u = t + l->phase * 3.1f;
         float flick = l->flame ? 0.86f + 0.08f * sinf(u * 11.0f) + 0.06f * sinf(u * 17.3f + 1.3f) + 0.05f * sinf(u * 5.1f + 0.7f) : 0.98f + 0.02f * sinf(u * 2.0f);
         world_view(o, v, l->at, a);
-        for (int k = 0; k < 3; k++) { p[no][k] = a[k]; c[no][k] = l->col[k] * l->w * by * flick * (l->flame ? 1.15f : 0.55f); }
+        for (int k = 0; k < 3; k++) { p[no][k] = a[k]; c[no][k] = l->col[k] * l->w * by * flick * (l->flame ? 1.15f : 0.55f * few * few); }
         p[no][3] = fminf(fmaxf(l->size * (l->flame ? 11 : 7), o->unit * 0.20f), o->unit * 0.50f);
         c[no][3] = no < 2;
     }
@@ -1982,16 +2071,16 @@ static float cut_now(const Frame3D* f, const Place* place, float unit) {
     return now;
 }
 static void full_pass(GLuint prog, GLuint fbo, int w, int h) {
-    p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, fbo); drawn_over(1);
     p_glViewport(0, 0, w, h);
-    p_glUniform4f(p_glGetUniformLocation(prog, "u_rect"), -1, -1, 2, 2);
-    p_glUniform4f(p_glGetUniformLocation(prog, "u_uv"), 0, 0, 1, 1);
+    p_glUniform4f(uniform_at(prog, "u_rect"), -1, -1, 2, 2);
+    p_glUniform4f(uniform_at(prog, "u_uv"), 0, 0, 1, 1);
     p_glBindVertexArray(vao_quad);
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 static void bind_at(GLuint prog, const char* name, int unit, GLuint tex) {
     p_glActiveTexture(GL_TEXTURE0 + (GLenum)unit); p_glBindTexture(GL_TEXTURE_2D, tex); p_glBindSampler((GLuint)unit, 0);
-    p_glUniform1i(p_glGetUniformLocation(prog, name), unit);
+    p_glUniform1i(uniform_at(prog, name), unit);
 }
 static void gl_render_(const Frame3D* f) {
     g_frameno++;
@@ -2048,16 +2137,28 @@ static void gl_render_(const Frame3D* f) {
         }
     }
     float lp[MAX_LAMPS][4], lc[MAX_LAMPS][4]; int nl = 0; World wo; memset(&wo, 0, sizeof wo);
-    static Light lit;
+    static Light lit; float bright = 0, mean = -1;
     if (hd) {
         smooth_texel = gpu3d_texel; smooth_window_name = place_window_texture; smooth_fire_name = place_fire_texture;
         wo = world_of(f, &vw, focus, fresh);
+        {   /* a place that is bright by itself needs little of all this: lamps, sun and glow would only burn it out */
+            static float is = -1; static int wait, first = 1;     /* (as in the last place until its textures are there) */
+            if (fresh) { first = 1; wait = 0; }
+            if (--wait < 0) { float b = smooth_bright(f->sm_bank); wait = b < 0 ? 1 : 5; if (b >= 0) { is = first ? b : is + (b - is) * 0.10f; first = 0; } }
+            bright = is < 0 ? 0 : fmaxf(0, fminf(1, (is - 0.50f) / 0.22f)); bright = bright * bright * (3 - 2 * bright); mean = is;
+        }
         nl = lamps_now(f, &vw, &wo, fresh, place, lp, lc);
+        for (int i = 0; i < nl; i++) for (int k = 0; k < 3; k++) lc[i][k] *= 1 - 0.75f * bright;
         /* where there is fire to see by, the dark is darker */
         static float fires; float most = 0;
         for (int i = 0; i < nl; i++) most = fmaxf(most, lc[i][0]);
         fires += (fminf(most, 1) - fires) * (fresh ? 1 : 0.05f);
         lit = *li; li = &lit;
+        for (int k = 0; k < 3; k++) {
+            lit.shade[k] += (0.97f - lit.shade[k]) * bright * (place->inside ? 0.75f : 0.25f);
+            lit.lit[k] += (1.03f - lit.lit[k]) * bright * 0.7f; lit.beam[k] *= 1 - 0.55f * bright;
+        }
+        lit.glow *= 1 - 0.65f * bright;
         if (place->inside) for (int k = 0; k < 3; k++) lit.shade[k] *= 1 - fires * (place->timeless ? 0.34f : 0.16f);
         float sl[4], sc[4], spell = spell_now(f, &vw, &wo, place, sl, sc);
         if (spell > 0) {                                        /* first in the row: things stand in its light; all else is a little darker */
@@ -2077,9 +2178,9 @@ static void gl_render_(const Frame3D* f) {
         int now = g_smooth_models | g_smooth_scenery << 1 | g_scene_shade << 2 | g_hd2d << 3 | g_hd2d_blur << 5 | place->inside << 7 | place->time << 8 | nwin << 10 | nl << 14 | wo.ok << 18 | g_hd2d_lamps << 19 | g_hd2d_motes << 20 | g_hd2d_clouds << 21 | (water > 0) << 22 | (cut > 0.5f) << 23;
         if (said < 120 && f->n > 60 && (now != was || g_frameno >= next)) {
             int st[6]; smooth_stats(f->sm_bank, st);
-            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, windows %d, lamps %d, motes %d, camera %d, unit %.2f, water %d, hidden %d\n",
+            fprintf(stderr, "3D look: settings %02x, %dx, %d polygons, noted %d (perspective %d, round scenery %d, models %d, cel %d, projections %d), view %d, depth %s, focus %.2f, light %.2f %.2f %.2f; place %s %s%s, time %d, lighting %d%s, brightness %.2f, windows %d, lamps %d, motes %d, camera %d, unit %.2f, water %d, hidden %d\n",
                     now, g_scale, f->n, st[0], st[1], st[2], st[3], st[4], st[5], persp, f->wbuf ? "w" : "z", focus, sun[0], sun[1], sun[2],
-                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", nwin, nl, g_nbit, wo.ok, wo.unit, water, cut > 0.5f);
+                    place->map[0] ? place->map : "?", place->inside ? "inside" : "outside", place->battle ? " (battle)" : "", place->time, place->known ? place->mode : 0, place->timeless ? " timeless" : "", mean, nwin, nl, g_nbit, wo.ok, wo.unit, water, cut > 0.5f);
             said++; was = now; next = g_frameno + 1800;
         }
     }
@@ -2178,16 +2279,16 @@ static void gl_render_(const Frame3D* f) {
       /* with the even outline (above 1x) the band of pixels that may take it is
        * a little wider than the line, so it reaches round the models' corners */
       float ow = gl_outline_width();
-      p_glUniform1f(p_glGetUniformLocation(prog_poly, "u_edgew"), ew > 0 ? ew : ow > 0 ? ow + 1.5f : g_scale >= 2 ? (float)g_scale * 0.5f : 1.0f); }
-    p_glUniform1i(p_glGetUniformLocation(prog_poly, "u_tex"), 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_poly, "u_texn"), 5);
-    p_glUniform1i(p_glGetUniformLocation(prog_poly, "u_highlight"), (disp3d >> 1) & 1);
-    p_glUniform1i(p_glGetUniformLocation(prog_poly, "u_alphatest"), (disp3d >> 2) & 1);
-    p_glUniform1f(p_glGetUniformLocation(prog_poly, "u_aref"), (float)(IO16_(0x340) & 31));
-    p_glUniform1i(p_glGetUniformLocation(prog_poly, "u_wbuf"), f->wbuf);
+      p_glUniform1f(uniform_at(prog_poly, "u_edgew"), ew > 0 ? ew : ow > 0 ? ow + 1.5f : g_scale >= 2 ? (float)g_scale * 0.5f : 1.0f); }
+    p_glUniform1i(uniform_at(prog_poly, "u_tex"), 0);
+    p_glUniform1i(uniform_at(prog_poly, "u_texn"), 5);
+    p_glUniform1i(uniform_at(prog_poly, "u_highlight"), (disp3d >> 1) & 1);
+    p_glUniform1i(uniform_at(prog_poly, "u_alphatest"), (disp3d >> 2) & 1);
+    p_glUniform1f(uniform_at(prog_poly, "u_aref"), (float)(IO16_(0x340) & 31));
+    p_glUniform1i(uniform_at(prog_poly, "u_wbuf"), f->wbuf);
     float toon[96];
     for (int i = 0; i < 32; i++) { uint16_t c = IO16_(0x380 + i * 2); toon[i * 3] = (float)(c & 31) / 31.0f; toon[i * 3 + 1] = (float)((c >> 5) & 31) / 31.0f; toon[i * 3 + 2] = (float)((c >> 10) & 31) / 31.0f; }
-    p_glUniform3fv(p_glGetUniformLocation(prog_poly, "u_toon"), 32, toon);
+    p_glUniform3fv(uniform_at(prog_poly, "u_toon"), 32, toon);
     {   /* smooth shading (Enhanced, above 1x): the table's steps softened into a ramp */
         float soft[96];
         static const float wt[5] = { 1, 2, 3, 2, 1 };
@@ -2196,16 +2297,16 @@ static void gl_render_(const Frame3D* f) {
             for (int k = -2; k <= 2; k++) { int j = i + k; if (j < 0) j = 0; if (j > 31) j = 31; sum += toon[j * 3 + c] * wt[k + 2]; ws += wt[k + 2]; }
             soft[i * 3 + c] = sum / ws;
         }
-        p_glUniform3fv(p_glGetUniformLocation(prog_poly, "u_toons"), 32, soft);
-        p_glUniform1i(p_glGetUniformLocation(prog_poly, "u_toonsoft"), g_gl_soft_shade && g_scale >= 2);
+        p_glUniform3fv(uniform_at(prog_poly, "u_toons"), 32, soft);
+        p_glUniform1i(uniform_at(prog_poly, "u_toonsoft"), g_gl_soft_shade && g_scale >= 2);
     }
-    GLint loc_texsize = p_glGetUniformLocation(prog_poly, "u_texsize");
-    GLint loc_sharpa = p_glGetUniformLocation(prog_poly, "u_sharpa");
-    GLint loc_softa = p_glGetUniformLocation(prog_poly, "u_softa");
-    GLint loc_part = p_glGetUniformLocation(prog_poly, "u_part");
+    GLint loc_texsize = uniform_at(prog_poly, "u_texsize");
+    GLint loc_sharpa = uniform_at(prog_poly, "u_sharpa");
+    GLint loc_softa = uniform_at(prog_poly, "u_softa");
+    GLint loc_part = uniform_at(prog_poly, "u_part");
     p_glUniform1i(loc_part, 0);
-    GLint loc_scene = p_glGetUniformLocation(prog_poly, "u_scene"), loc_cuts = p_glGetUniformLocation(prog_poly, "u_cuts");
-    p_glUniform4f(p_glGetUniformLocation(prog_poly, "u_cut"), (float)g_fb3_w * 0.5f, (float)g_fb_h * 0.478f, 31.0f * (float)g_scale * cut + 0.01f,
+    GLint loc_scene = uniform_at(prog_poly, "u_scene"), loc_cuts = uniform_at(prog_poly, "u_cuts");
+    p_glUniform4f(uniform_at(prog_poly, "u_cut"), (float)g_fb3_w * 0.5f, (float)g_fb_h * 0.478f, 31.0f * (float)g_scale * cut + 0.01f,
                   pivot_base() ? g_pivot_dist * -(float)pivot_base()[11] / 4096 * 0.965f : 0);
     p_glEnable(GL_DEPTH_TEST);
     p_glActiveTexture(GL_TEXTURE0);
@@ -2317,21 +2418,25 @@ static void gl_render_(const Frame3D* f) {
     if (shade) {                                                 /* scenery shading, from the depth */
         p_glBindFramebuffer(GL_FRAMEBUFFER, fb->ao_fbo);
         p_glColorMaski(1, 1, 1, 1, 1);                          /* (the see-through polygons left only the fog's part on) */
-        p_glViewport(0, 0, (g_fb3_w + 1) / 2, (g_fb_h + 1) / 2);
+        drawn_over(2);
+        p_glViewport(0, 0, g_ao_w, g_ao_h);
         p_glUseProgram(prog_ao);
+        p_glUniform1i(uniform_at(prog_ao, "u_div"), g_ao_div);
+        { static const GLint N[3][3] = { { 12, 8, 10 }, { 8, 5, 6 }, { 6, 4, 4 } }; const GLint* n = N[g_calm > 2 ? 2 : g_calm]; p_glUniform4i(uniform_at(prog_ao, "u_steps"), n[0], n[1], n[2], 0); }
         p_glBindSampler(0, 0); p_glBindSampler(1, 0);
         p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, fb->attr);
         p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, fb->depth);
-        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_attr"), 0);
-        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_depth"), 1);
-        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_wbuf"), f->wbuf);
-        p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_px"), 9.0f * (float)g_scale);
-        p_glUniform2f(p_glGetUniformLocation(prog_ao, "u_zw"), zw[0], zw[1]);
-        p_glUniform2f(p_glGetUniformLocation(prog_ao, "u_xy"), xy[0], xy[1]);
-        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_sun"), sun[0], sun[1], sun[2], hd ? 1.0f : 0.0f);
-        p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_rim"), li->edge);
-        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_nl"), nl);
-        if (nl) { p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_lp"), nl, lp[0]); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_lc"), nl, lc[0]); }
+        bind_at(prog_ao, "u_noise", 2, noise_tex);
+        p_glUniform1i(uniform_at(prog_ao, "u_attr"), 0);
+        p_glUniform1i(uniform_at(prog_ao, "u_depth"), 1);
+        p_glUniform1i(uniform_at(prog_ao, "u_wbuf"), f->wbuf);
+        p_glUniform1f(uniform_at(prog_ao, "u_px"), 9.0f * (float)g_scale);
+        p_glUniform2f(uniform_at(prog_ao, "u_zw"), zw[0], zw[1]);
+        p_glUniform2f(uniform_at(prog_ao, "u_xy"), xy[0], xy[1]);
+        p_glUniform4f(uniform_at(prog_ao, "u_sun"), sun[0], sun[1], sun[2], hd ? 1.0f : 0.0f);
+        p_glUniform1f(uniform_at(prog_ao, "u_rim"), li->edge);
+        p_glUniform1i(uniform_at(prog_ao, "u_nl"), nl);
+        if (nl) { p_glUniform4fv(uniform_at(prog_ao, "u_lp"), nl, lp[0]); p_glUniform4fv(uniform_at(prog_ao, "u_lc"), nl, lc[0]); }
         {   /* light in shafts: the same all along its way, so it falls slanting; wide, slow patches of it */
             float rx[4] = { 0 }, rz[4] = { 0 }, ry[4] = { 0 }, how = 0, sw[3] = { 0 };
             if (hd && wo.ok && g_hd2d_mist && !place->inside) {
@@ -2344,8 +2449,8 @@ static void gl_render_(const Frame3D* f) {
                     static const float H[4] = { 0.20f, 0.60f, 0.36f, 0.58f }; how = H[place->time] * (place->battle ? 0.5f : 1);
                 }
             }
-            p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_rx"), 1, rx); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_rz"), 1, rz); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_ry"), 1, ry);
-            p_glUniform1f(p_glGetUniformLocation(prog_ao, "u_rays"), how);
+            p_glUniform4fv(uniform_at(prog_ao, "u_rx"), 1, rx); p_glUniform4fv(uniform_at(prog_ao, "u_rz"), 1, rz); p_glUniform4fv(uniform_at(prog_ao, "u_ry"), 1, ry);
+            p_glUniform1f(uniform_at(prog_ao, "u_rays"), how);
         }
         {   /* the clouds' shadows: patches a bit bigger than the picture is high, drifting; weaker under the moon */
             float cx[4] = { 0 }, cz[4] = { 0 }, how[4] = { 0 };
@@ -2355,65 +2460,72 @@ static void gl_render_(const Frame3D* f) {
                 for (int i = 0; i < 3; i++) { cx[3] -= cx[i] * wo.off[i]; cz[3] -= cz[i] * wo.off[i]; }
                 how[0] = place->time == TOD_NIGHT ? 0.55f : 0.80f; how[1] = fmodf(t * 0.035f, 1000); how[2] = fmodf(t * 0.014f, 1000);
             }
-            p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_cx"), 1, cx); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_cz"), 1, cz); p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_cloud"), 1, how);
+            p_glUniform4fv(uniform_at(prog_ao, "u_cx"), 1, cx); p_glUniform4fv(uniform_at(prog_ao, "u_cz"), 1, cz); p_glUniform4fv(uniform_at(prog_ao, "u_cloud"), 1, how);
         }
-        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_inside"), hd && place->inside);
-        p_glUniform1i(p_glGetUniformLocation(prog_ao, "u_nwin"), nwin);
+        p_glUniform1i(uniform_at(prog_ao, "u_inside"), hd && place->inside);
+        p_glUniform1i(uniform_at(prog_ao, "u_nwin"), nwin);
         if (nwin) {
-            p_glUniform4fv(p_glGetUniformLocation(prog_ao, "u_wc"), nwin, wc[0]);
-            p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wh"), nwin, wh[0]); p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wv"), nwin, wv[0]);
-            p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wn"), nwin, wn[0]); p_glUniform3fv(p_glGetUniformLocation(prog_ao, "u_wb"), nwin, wb[0]);
+            p_glUniform4fv(uniform_at(prog_ao, "u_wc"), nwin, wc[0]);
+            p_glUniform3fv(uniform_at(prog_ao, "u_wh"), nwin, wh[0]); p_glUniform3fv(uniform_at(prog_ao, "u_wv"), nwin, wv[0]);
+            p_glUniform3fv(uniform_at(prog_ao, "u_wn"), nwin, wn[0]); p_glUniform3fv(uniform_at(prog_ao, "u_wb"), nwin, wb[0]);
         }
-        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_rect"), -1, -1, 2, 2);
-        p_glUniform4f(p_glGetUniformLocation(prog_ao, "u_uv"), 0, 0, 1, 1);
+        p_glUniform4f(uniform_at(prog_ao, "u_rect"), -1, -1, 2, 2);
+        p_glUniform4f(uniform_at(prog_ao, "u_uv"), 0, 0, 1, 1);
         p_glBindVertexArray(vao_quad);
         p_glDrawArrays(GL_TRIANGLES, 0, 6);
+        p_glUseProgram(prog_aob);
+        bind_at(prog_aob, "u_ao", 0, fb->ao); bind_at(prog_aob, "u_lamps", 1, fb->lamp); bind_at(prog_aob, "u_depth", 2, fb->depth);
+        p_glUniform1i(uniform_at(prog_aob, "u_wbuf"), f->wbuf); p_glUniform1i(uniform_at(prog_aob, "u_div"), g_ao_div); p_glUniform1i(uniform_at(prog_aob, "u_lit"), hd && nl);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, fb->aob_fbo); drawn_over(2);
+        full_pass(prog_aob, fb->aob_fbo, g_ao_w, g_ao_h);
     }
 
     /* edge marking + fog -> post */
     p_glBindFramebuffer(GL_FRAMEBUFFER, hd ? hd_fbo[0] : fb->post_fbo);
+    drawn_over(1);
     p_glViewport(0, 0, g_fb3_w, g_fb_h);
     p_glUseProgram(prog_post);
     p_glBindSampler(5, 0);                                       /* (unit 5: the smooth alpha's sharp twin, not left for the picture's letters) */
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, fb->color); p_glBindSampler(0, 0);
     p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, fb->attr);
     p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, fb->depth);
-    p_glActiveTexture(GL_TEXTURE3); p_glBindTexture(GL_TEXTURE_2D, fb->ao); p_glBindSampler(3, 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_ao"), 3);
-    p_glActiveTexture(GL_TEXTURE4); p_glBindTexture(GL_TEXTURE_2D, fb->lamp); p_glBindSampler(4, 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_lamps"), 4);
-    p_glUniform1f(p_glGetUniformLocation(prog_post, "u_lampk"), place->inside ? 1.5f : place->time == TOD_NIGHT ? 0.62f : 0.85f);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_shade"), shade);
-    p_glUniform1f(p_glGetUniformLocation(prog_post, "u_hd"), hd == 2 ? 1.0f : hd ? 0.55f : 0.0f);
-    p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_cshade"), 1, li->shade); p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_clit"), 1, li->lit);
-    p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_cbeam"), 1, li->beam);
-    p_glUniform4f(p_glGetUniformLocation(prog_post, "u_how"), li->shadow, li->relief, li->side, 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_inside"), place->inside);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_color"), 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_attr"), 1);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_depth"), 2);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_edge"), (disp3d >> 5) & 1);
+    p_glActiveTexture(GL_TEXTURE3); p_glBindTexture(GL_TEXTURE_2D, fb->aob); p_glBindSampler(3, 0);
+    p_glUniform1i(uniform_at(prog_post, "u_ao"), 3);
+    p_glActiveTexture(GL_TEXTURE4); p_glBindTexture(GL_TEXTURE_2D, fb->lampb); p_glBindSampler(4, 0);
+    p_glUniform1i(uniform_at(prog_post, "u_div"), g_ao_div); p_glUniform1f(uniform_at(prog_post, "u_bright"), hd ? bright : 0);
+    p_glUniform1i(uniform_at(prog_post, "u_lamps"), 4);
+    p_glUniform1f(uniform_at(prog_post, "u_lampk"), place->inside ? 1.5f : place->time == TOD_NIGHT ? 0.62f : 0.85f);
+    p_glUniform1i(uniform_at(prog_post, "u_shade"), shade);
+    p_glUniform1f(uniform_at(prog_post, "u_hd"), hd == 2 ? 1.0f : hd ? 0.55f : 0.0f);
+    p_glUniform3fv(uniform_at(prog_post, "u_cshade"), 1, li->shade); p_glUniform3fv(uniform_at(prog_post, "u_clit"), 1, li->lit);
+    p_glUniform3fv(uniform_at(prog_post, "u_cbeam"), 1, li->beam);
+    p_glUniform4f(uniform_at(prog_post, "u_how"), li->shadow, li->relief, li->side, 0);
+    p_glUniform1i(uniform_at(prog_post, "u_inside"), place->inside);
+    p_glUniform1i(uniform_at(prog_post, "u_color"), 0);
+    p_glUniform1i(uniform_at(prog_post, "u_attr"), 1);
+    p_glUniform1i(uniform_at(prog_post, "u_depth"), 2);
+    p_glUniform1i(uniform_at(prog_post, "u_edge"), (disp3d >> 5) & 1);
     /* the DS's half-and-half outlines (anti-aliasing) only at 1x: at higher resolutions
      * they turn into a see-through band around characters */
     { static int eb = -2; if (eb == -2) eb = getenv("DQIX_EDGEBLEND") ? atoi(getenv("DQIX_EDGEBLEND")) : -1;
-      p_glUniform1i(p_glGetUniformLocation(prog_post, "u_aa"), (eb < 0 ? g_scale == 1 : eb) && ((disp3d >> 4) & 1)); }
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_scale"), g_scale);
-    p_glUniform1f(p_glGetUniformLocation(prog_post, "u_ow"), gl_outline_width());
+      p_glUniform1i(uniform_at(prog_post, "u_aa"), (eb < 0 ? g_scale == 1 : eb) && ((disp3d >> 4) & 1)); }
+    p_glUniform1i(uniform_at(prog_post, "u_scale"), g_scale);
+    p_glUniform1f(uniform_at(prog_post, "u_ow"), gl_outline_width());
     float ec[24];
     for (int i = 0; i < 8; i++) { uint16_t c = IO16_(0x330 + i * 2); ec[i * 3] = (float)(c & 31) / 31.0f; ec[i * 3 + 1] = (float)((c >> 5) & 31) / 31.0f; ec[i * 3 + 2] = (float)((c >> 10) & 31) / 31.0f; }
-    p_glUniform3fv(p_glGetUniformLocation(prog_post, "u_edgecol"), 8, ec);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_fog"), (disp3d >> 7) & 1);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_fog_alpha_only"), (disp3d >> 6) & 1);
+    p_glUniform3fv(uniform_at(prog_post, "u_edgecol"), 8, ec);
+    p_glUniform1i(uniform_at(prog_post, "u_fog"), (disp3d >> 7) & 1);
+    p_glUniform1i(uniform_at(prog_post, "u_fog_alpha_only"), (disp3d >> 6) & 1);
     uint16_t fcol = IO16_(0x358);
-    p_glUniform4f(p_glGetUniformLocation(prog_post, "u_fogcol"), (float)(fcol & 31) / 31.0f, (float)((fcol >> 5) & 31) / 31.0f,
+    p_glUniform4f(uniform_at(prog_post, "u_fogcol"), (float)(fcol & 31) / 31.0f, (float)((fcol >> 5) & 31) / 31.0f,
                   (float)((fcol >> 10) & 31) / 31.0f, (float)(g_io[0x35A] & 31) / 31.0f);
     float ft[32]; for (int i = 0; i < 32; i++) ft[i] = (float)(g_io[0x360 + i] & 127);
-    p_glUniform1fv(p_glGetUniformLocation(prog_post, "u_fogtab"), 32, ft);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_fogoff"), IO16_(0x35C) & 0x7FFF);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_fogshift"), (disp3d >> 8) & 15);
-    p_glUniform1i(p_glGetUniformLocation(prog_post, "u_wbuf"), f->wbuf);
-    p_glUniform4f(p_glGetUniformLocation(prog_post, "u_rect"), -1, -1, 2, 2);
-    p_glUniform4f(p_glGetUniformLocation(prog_post, "u_uv"), 0, 0, 1, 1);
+    p_glUniform1fv(uniform_at(prog_post, "u_fogtab"), 32, ft);
+    p_glUniform1i(uniform_at(prog_post, "u_fogoff"), IO16_(0x35C) & 0x7FFF);
+    p_glUniform1i(uniform_at(prog_post, "u_fogshift"), (disp3d >> 8) & 15);
+    p_glUniform1i(uniform_at(prog_post, "u_wbuf"), f->wbuf);
+    p_glUniform4f(uniform_at(prog_post, "u_rect"), -1, -1, 2, 2);
+    p_glUniform4f(uniform_at(prog_post, "u_uv"), 0, 0, 1, 1);
     p_glBindVertexArray(vao_quad);
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     if (hd) {                                                    /* the HD-2D look: glow, the miniature blur, colours */
@@ -2435,23 +2547,24 @@ static void gl_render_(const Frame3D* f) {
             l = sqrtf(sh[0] * sh[0] + sh[1] * sh[1] + sh[2] * sh[2]); for (int k = 0; k < 3; k++) sh[k] /= l;
             p_glUseProgram(prog_water);
             bind_at(prog_water, "u_src", 0, hd_tex[0]); bind_at(prog_water, "u_attr", 1, fb->attr); bind_at(prog_water, "u_depth", 2, fb->depth);
-            p_glUniform1i(p_glGetUniformLocation(prog_water, "u_wbuf"), f->wbuf);
-            p_glUniform2f(p_glGetUniformLocation(prog_water, "u_zw"), zw[0], zw[1]); p_glUniform2f(p_glGetUniformLocation(prog_water, "u_xy"), xy[0], xy[1]);
-            p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_wx"), 1, gx); p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_wz"), 1, gz);
-            p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_ax"), 1, ax); p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_ay"), 1, vw.up); p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_az"), 1, az);
-            p_glUniform1f(p_glGetUniformLocation(prog_water, "u_time"), clock); p_glUniform1f(p_glGetUniformLocation(prog_water, "u_unit"), wo.unit);
-            p_glUniform1f(p_glGetUniformLocation(prog_water, "u_amount"), hd == 2 ? 1.0f : 0.65f); p_glUniform1f(p_glGetUniformLocation(prog_water, "u_px"), 9.0f * (float)g_scale);
-            p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_sky"), 1, place->inside ? none : SKY[place->time]); p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_shine"), 1, sh);
-            float dark[3] = { 0, 0, 0 }; p_glUniform3fv(p_glGetUniformLocation(prog_water, "u_shinec"), 1, place->inside ? dark : SHINE[place->time]);
-            p_glUniform1i(p_glGetUniformLocation(prog_water, "u_nl"), nl);
-            if (nl) { p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_lp"), nl, lp[0]); p_glUniform4fv(p_glGetUniformLocation(prog_water, "u_lc"), nl, lc[0]); }
+            p_glUniform1i(uniform_at(prog_water, "u_wbuf"), f->wbuf);
+            p_glUniform2f(uniform_at(prog_water, "u_zw"), zw[0], zw[1]); p_glUniform2f(uniform_at(prog_water, "u_xy"), xy[0], xy[1]);
+            p_glUniform4fv(uniform_at(prog_water, "u_wx"), 1, gx); p_glUniform4fv(uniform_at(prog_water, "u_wz"), 1, gz);
+            p_glUniform3fv(uniform_at(prog_water, "u_ax"), 1, ax); p_glUniform3fv(uniform_at(prog_water, "u_ay"), 1, vw.up); p_glUniform3fv(uniform_at(prog_water, "u_az"), 1, az);
+            p_glUniform1f(uniform_at(prog_water, "u_time"), clock); p_glUniform1f(uniform_at(prog_water, "u_unit"), wo.unit);
+            p_glUniform1f(uniform_at(prog_water, "u_amount"), hd == 2 ? 1.0f : 0.65f); p_glUniform1f(uniform_at(prog_water, "u_px"), 9.0f * (float)g_scale);
+            p_glUniform3fv(uniform_at(prog_water, "u_sky"), 1, place->inside ? none : SKY[place->time]); p_glUniform3fv(uniform_at(prog_water, "u_shine"), 1, sh);
+            float dark[3] = { 0, 0, 0 }; p_glUniform3fv(uniform_at(prog_water, "u_shinec"), 1, place->inside ? dark : SHINE[place->time]);
+            p_glUniform1i(uniform_at(prog_water, "u_nl"), nl);
+            if (nl) { p_glUniform4fv(uniform_at(prog_water, "u_lp"), nl, lp[0]); p_glUniform4fv(uniform_at(prog_water, "u_lc"), nl, lc[0]); }
+            { static const GLint N[3][2] = { { 26, 26 }, { 18, 16 }, { 12, 10 } }; const GLint* n = N[g_calm > 2 ? 2 : g_calm]; p_glUniform1i(uniform_at(prog_water, "u_far"), n[0]); p_glUniform1i(uniform_at(prog_water, "u_foam"), n[1]); }
             full_pass(prog_water, hd_fbo[5], g_fb3_w, g_fb_h); pic = 5;
         }
         if (g_nbit) {                                           /* what is in the air, before the glow */
             p_glUseProgram(prog_bit);
             bind_at(prog_bit, "u_attr", 0, fb->attr); bind_at(prog_bit, "u_depth", 1, fb->depth);
-            p_glUniform1i(p_glGetUniformLocation(prog_bit, "u_wbuf"), f->wbuf);
-            p_glUniform2f(p_glGetUniformLocation(prog_bit, "u_zw"), zw[0], zw[1]);
+            p_glUniform1i(uniform_at(prog_bit, "u_wbuf"), f->wbuf);
+            p_glUniform2f(uniform_at(prog_bit, "u_zw"), zw[0], zw[1]);
             p_glBindFramebuffer(GL_FRAMEBUFFER, hd_fbo[pic]); p_glViewport(0, 0, g_fb3_w, g_fb_h);
             p_glBindVertexArray(vao_bit); p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bit);
             p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(BitVtx) * 6 * (size_t)g_nbit), g_bit, GL_STREAM_DRAW);
@@ -2459,38 +2572,37 @@ static void gl_render_(const Frame3D* f) {
             p_glDrawArrays(GL_TRIANGLES, 0, g_nbit * 6);
             p_glDisablei(GL_BLEND, 0);
         }
+        p_glUseProgram(prog_hdown);
+        bind_at(prog_hdown, "u_src", 0, hd_tex[pic]); bind_at(prog_hdown, "u_attr", 1, fb->attr);
+        full_pass(prog_hdown, hd_both, qw, qh);
         for (int g = 0; g < 2; g++) {                           /* 0: the blurred picture (hd_tex[1]), 1: what glows (hd_tex[3]) */
-            p_glUseProgram(prog_hdown);
-            bind_at(prog_hdown, "u_src", 0, hd_tex[pic]); bind_at(prog_hdown, "u_attr", 1, fb->attr);
-            p_glUniform1i(p_glGetUniformLocation(prog_hdown, "u_bright"), g);
-            full_pass(prog_hdown, hd_fbo[1 + 2 * g], qw, qh);
             p_glUseProgram(prog_hblur);
             float r = (float)g_scale / 4.0f * (g ? 1.6f : 0.42f);   /* (in quarter-size pixels; the same part of the picture at any scale) */
             for (int k = 0; k < 2; k++) {
                 bind_at(prog_hblur, "u_src", 0, hd_tex[1 + 2 * g + k]);
-                p_glUniform2f(p_glGetUniformLocation(prog_hblur, "u_dir"), k ? 0 : r, k ? r : 0);
+                p_glUniform2f(uniform_at(prog_hblur, "u_dir"), k ? 0 : r, k ? r : 0);
                 full_pass(prog_hblur, hd_fbo[1 + 2 * g + (k ^ 1)], qw, qh);
             }
         }
         p_glUseProgram(prog_hd);
         bind_at(prog_hd, "u_src", 0, hd_tex[pic]); bind_at(prog_hd, "u_attr", 1, fb->attr); bind_at(prog_hd, "u_depth", 2, fb->depth);
-        bind_at(prog_hd, "u_soft", 3, hd_tex[1]); bind_at(prog_hd, "u_glow", 4, hd_tex[3]);
-        p_glUniform1i(p_glGetUniformLocation(prog_hd, "u_wbuf"), f->wbuf);
-        p_glUniform2f(p_glGetUniformLocation(prog_hd, "u_zw"), zw[0], zw[1]);
-        p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_focus"), focus);
+        bind_at(prog_hd, "u_noise", 5, noise_tex); bind_at(prog_hd, "u_soft", 3, hd_tex[1]); bind_at(prog_hd, "u_glow", 4, hd_tex[3]);
+        p_glUniform1i(uniform_at(prog_hd, "u_wbuf"), f->wbuf);
+        p_glUniform2f(uniform_at(prog_hd, "u_zw"), zw[0], zw[1]);
+        p_glUniform1f(uniform_at(prog_hd, "u_focus"), focus);
         {   /* mist: in the distance, and low over the ground in the morning, at night and in caves */
             static const float FAR_[4] = { 0.46f, 0.46f, 0.34f, 0.42f }, LOW[4] = { 0.46f, 0.50f, 0, 0.16f };
             static const float C[4][3] = { { 0.26f, 0.34f, 0.56f }, { 0.96f, 0.86f, 0.76f }, { 0.76f, 0.86f, 0.96f }, { 0.94f, 0.68f, 0.52f } }, CAVE[3] = { 0.36f, 0.38f, 0.46f };
             float q[4] = { 0, 0, focus, 0 };
             if (g_hd2d_mist && wo.ok && focus > 0) { if (!place->inside) { q[0] = FAR_[place->time]; q[1] = LOW[place->time]; } else if (place->timeless) { q[0] = 0.16f; q[1] = 0.40f; } if (place->battle) { q[0] *= 0.5f; q[1] *= 0.5f; } }
-            p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_mist"), 1, q); p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_mistc"), 1, place->inside ? CAVE : C[place->time]);
-            p_glUniform2f(p_glGetUniformLocation(prog_hd, "u_xy"), xy[0], xy[1]); p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_time"), clock);
-            p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_wx"), 1, gx); p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_wy"), 1, gy); p_glUniform4fv(p_glGetUniformLocation(prog_hd, "u_wz"), 1, gz);
+            p_glUniform4fv(uniform_at(prog_hd, "u_mist"), 1, q); p_glUniform3fv(uniform_at(prog_hd, "u_mistc"), 1, place->inside ? CAVE : C[place->time]);
+            p_glUniform2f(uniform_at(prog_hd, "u_xy"), xy[0], xy[1]); p_glUniform1f(uniform_at(prog_hd, "u_time"), clock);
+            p_glUniform4fv(uniform_at(prog_hd, "u_wx"), 1, gx); p_glUniform4fv(uniform_at(prog_hd, "u_wy"), 1, gy); p_glUniform4fv(uniform_at(prog_hd, "u_wz"), 1, gz);
         }
-        { float g[3] = { li->sat, li->glow, li->vignette }; p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_grade"), 1, g); }
-        p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_tlow"), 1, li->low); p_glUniform3fv(p_glGetUniformLocation(prog_hd, "u_thigh"), 1, li->high_c);
-        p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_blur"), !g_hd2d_blur ? 0.0f : hd == 2 ? 1.0f : 0.6f);
-        p_glUniform1f(p_glGetUniformLocation(prog_hd, "u_amount"), hd == 2 ? 1.0f : 0.55f);
+        { float g[3] = { li->sat, li->glow, li->vignette }; p_glUniform3fv(uniform_at(prog_hd, "u_grade"), 1, g); }
+        p_glUniform3fv(uniform_at(prog_hd, "u_tlow"), 1, li->low); p_glUniform3fv(uniform_at(prog_hd, "u_thigh"), 1, li->high_c);
+        p_glUniform1f(uniform_at(prog_hd, "u_blur"), !g_hd2d_blur ? 0.0f : hd == 2 ? 1.0f : 0.6f);
+        p_glUniform1f(uniform_at(prog_hd, "u_amount"), hd == 2 ? 1.0f : 0.55f);
         full_pass(prog_hd, fb->post_fbo, g_fb3_w, g_fb_h);
     }
     p_glActiveTexture(GL_TEXTURE0);
@@ -2776,35 +2888,35 @@ void gl_compose(int a_on_top, int lcd_on) {
     if (!lcd_on) { g_ui_bg2d = 0; g_ui_area = 0; p_glBindFramebuffer(GL_FRAMEBUFFER, 0); return; }   /* (screens off: no menu screen either) */
     float W = (float)(256 + 2 * g_wside);
     p_glUseProgram(prog_comp);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_col"), 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_c2"), 1);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_info"), 2);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_3d"), 3);
-    GLint loc_rect = p_glGetUniformLocation(prog_comp, "u_rect"), loc_has3d = p_glGetUniformLocation(prog_comp, "u_has3d");
-    GLint loc_wide = p_glGetUniformLocation(prog_comp, "u_wide");
-    p_glUniform1f(p_glGetUniformLocation(prog_comp, "u_wtot"), W);
-    p_glUniform1f(p_glGetUniformLocation(prog_comp, "u_wside"), (float)g_wside);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_bars"), g_gl_bars);
+    p_glUniform1i(uniform_at(prog_comp, "u_col"), 0);
+    p_glUniform1i(uniform_at(prog_comp, "u_c2"), 1);
+    p_glUniform1i(uniform_at(prog_comp, "u_info"), 2);
+    p_glUniform1i(uniform_at(prog_comp, "u_3d"), 3);
+    GLint loc_rect = uniform_at(prog_comp, "u_rect"), loc_has3d = uniform_at(prog_comp, "u_has3d");
+    GLint loc_wide = uniform_at(prog_comp, "u_wide");
+    p_glUniform1f(uniform_at(prog_comp, "u_wtot"), W);
+    p_glUniform1f(uniform_at(prog_comp, "u_wside"), (float)g_wside);
+    p_glUniform1i(uniform_at(prog_comp, "u_bars"), g_gl_bars);
     {   /* dynamic widescreen: which of the 3D screen's 2D windows move right */
         int sh = has3d && g_wside > 0 ? ui_classify() : 0;
         if (!(has3d && g_wside > 0)) { g_ui_bg2d = 0; g_ui_area = 0; g_ui_all3d = 0; g_ui_flat2d = 0; memset(g_move, 0, sizeof g_move); }
-        p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_shift"), sh);
-        p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_move"), 8);
+        p_glUniform1i(uniform_at(prog_comp, "u_shift"), sh);
+        p_glUniform1i(uniform_at(prog_comp, "u_move"), 8);
         p_glActiveTexture(GL_TEXTURE8); p_glBindTexture(GL_TEXTURE_2D, tex_move);
         p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 32, 24, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_move);
-        p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_layer"), 9);
-        p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_split"), g_ui_split);
+        p_glUniform1i(uniform_at(prog_comp, "u_layer"), 9);
+        p_glUniform1i(uniform_at(prog_comp, "u_split"), g_ui_split);
         {   extern uint8_t g_comp_layer[256 * 192];
             p_glActiveTexture(GL_TEXTURE9); p_glBindTexture(GL_TEXTURE_2D, tex_layer);
             if (sh) p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 192, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_comp_layer); }
         p_glActiveTexture(GL_TEXTURE0);
     }
-    p_glUniform4f(p_glGetUniformLocation(prog_comp, "u_uv"), 0, 0, 1, 1);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_notext"), 4);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_slot"), 5);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_inst"), 6);
-    p_glUniform1i(p_glGetUniformLocation(prog_comp, "u_atlas"), 7);
-    GLint loc_hd = p_glGetUniformLocation(prog_comp, "u_hd"), loc_eng = p_glGetUniformLocation(prog_comp, "u_eng");
+    p_glUniform4f(uniform_at(prog_comp, "u_uv"), 0, 0, 1, 1);
+    p_glUniform1i(uniform_at(prog_comp, "u_notext"), 4);
+    p_glUniform1i(uniform_at(prog_comp, "u_slot"), 5);
+    p_glUniform1i(uniform_at(prog_comp, "u_inst"), 6);
+    p_glUniform1i(uniform_at(prog_comp, "u_atlas"), 7);
+    GLint loc_hd = uniform_at(prog_comp, "u_hd"), loc_eng = uniform_at(prog_comp, "u_eng");
     p_glActiveTexture(GL_TEXTURE6); p_glBindTexture(GL_TEXTURE_2D, tex_tx_inst);
     p_glActiveTexture(GL_TEXTURE7); p_glBindTexture(GL_TEXTURE_2D, tex_atlas);
     p_glBindVertexArray(vao_quad);
@@ -2849,11 +2961,11 @@ static GLuint ghost_step(float keep) {
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, final_tex);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, prev < 0 ? final_tex : ghost_tex[prev]);
-    p_glUniform1i(p_glGetUniformLocation(prog_ghost, "u_cur"), 0);
-    p_glUniform1i(p_glGetUniformLocation(prog_ghost, "u_prev"), 1);
-    p_glUniform1f(p_glGetUniformLocation(prog_ghost, "u_keep"), prev < 0 ? 0.0f : keep);
-    p_glUniform4f(p_glGetUniformLocation(prog_ghost, "u_rect"), -1, -1, 2, 2);
-    p_glUniform4f(p_glGetUniformLocation(prog_ghost, "u_uv"), 0, 0, 1, 1);
+    p_glUniform1i(uniform_at(prog_ghost, "u_cur"), 0);
+    p_glUniform1i(uniform_at(prog_ghost, "u_prev"), 1);
+    p_glUniform1f(uniform_at(prog_ghost, "u_keep"), prev < 0 ? 0.0f : keep);
+    p_glUniform4f(uniform_at(prog_ghost, "u_rect"), -1, -1, 2, 2);
+    p_glUniform4f(uniform_at(prog_ghost, "u_uv"), 0, 0, 1, 1);
     p_glBindVertexArray(vao_quad);
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     p_glActiveTexture(GL_TEXTURE0);
@@ -2879,9 +2991,9 @@ void gl_hold(void) {
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, final_tex); p_glBindSampler(0, 0);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    p_glUniform1i(p_glGetUniformLocation(prog_copy, "u_src"), 0);
-    p_glUniform4f(p_glGetUniformLocation(prog_copy, "u_rect"), -1, -1, 2, 2);
-    p_glUniform4f(p_glGetUniformLocation(prog_copy, "u_uv"), 0, 0, 1, 1);
+    p_glUniform1i(uniform_at(prog_copy, "u_src"), 0);
+    p_glUniform4f(uniform_at(prog_copy, "u_rect"), -1, -1, 2, 2);
+    p_glUniform4f(uniform_at(prog_copy, "u_uv"), 0, 0, 1, 1);
     p_glBindVertexArray(vao_quad);
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -2907,15 +3019,15 @@ static void draw_pieces(const GlPresent* v, GLuint src) {
     GLuint prog_copy = prog_piece;                                /* (see-through pieces) */
     p_glUseProgram(prog_copy);
     p_glEnable(GL_BLEND); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
-    GLint loc_see = p_glGetUniformLocation(prog_copy, "u_see");
+    GLint loc_see = uniform_at(prog_copy, "u_see");
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, src); p_glBindSampler(0, 0);
     p_glGenerateMipmap(GL_TEXTURE_2D);                           /* drawn smaller than rendered: averaged, not shimmering */
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    p_glUniform1i(p_glGetUniformLocation(prog_copy, "u_src"), 0);
-    GLint loc_rect = p_glGetUniformLocation(prog_copy, "u_rect"), loc_uv = p_glGetUniformLocation(prog_copy, "u_uv");
-    GLint loc_mode = p_glGetUniformLocation(prog_copy, "u_mode"), loc_ds = p_glGetUniformLocation(prog_copy, "u_ds");
-    p_glUniform1i(p_glGetUniformLocation(prog_copy, "u_mask"), 3);
+    p_glUniform1i(uniform_at(prog_copy, "u_src"), 0);
+    GLint loc_rect = uniform_at(prog_copy, "u_rect"), loc_uv = uniform_at(prog_copy, "u_uv");
+    GLint loc_mode = uniform_at(prog_copy, "u_mode"), loc_ds = uniform_at(prog_copy, "u_ds");
+    p_glUniform1i(uniform_at(prog_copy, "u_mask"), 3);
     p_glActiveTexture(GL_TEXTURE3); p_glBindTexture(GL_TEXTURE_2D, piece_mask_tex); p_glBindSampler(3, 0);
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindVertexArray(vao_quad);
@@ -2941,7 +3053,9 @@ static void draw_pieces(const GlPresent* v, GLuint src) {
 /* Draw the screens (and the console, if chosen) into the window. Call once
  * per emulated frame: the motion blur advances with every call. */
 static void present_menu_layer(const GlPresent* v);
-void gl_present(const GlPresent* v) {
+static void gl_present_(const GlPresent* v);
+void gl_present(const GlPresent* v) { gpu_clock(1); gl_present_(v); gpu_clock(-1); }
+static void gl_present_(const GlPresent* v) {
     if (v->held && !held_tex) {                                   /* nothing kept yet: black */
         p_glBindFramebuffer(GL_FRAMEBUFFER, 0); p_glViewport(0, 0, v->win_w, v->win_h);
         p_glClearColor(0, 0, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
@@ -2970,59 +3084,59 @@ void gl_present(const GlPresent* v) {
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minify ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);   /* the shader keeps pixels sharp */
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     GLuint P = prog_screen;
-    p_glUniform1i(p_glGetUniformLocation(P, "u_src"), 0);
-    p_glUniform1i(p_glGetUniformLocation(P, "u_src_linear"), ghost);
-    p_glUniform2f(p_glGetUniformLocation(P, "u_win"), (float)v->win_w, (float)v->win_h);
-    p_glUniform3fv(p_glGetUniformLocation(P, "u_view"), 1, (const float[3]){ v->ox, v->oy, v->sc });
-    p_glUniform2f(p_glGetUniformLocation(P, "u_canvas"), v->cw, v->ch);
-    p_glUniform2f(p_glGetUniformLocation(P, "u_bclip"), v->bclip[0], v->bclip[1]);
-    p_glUniform4f(p_glGetUniformLocation(P, "u_top"), v->top[0], v->top[1], v->top[2], v->top[3]);
-    p_glUniform4f(p_glGetUniformLocation(P, "u_bot"), v->bot[0], v->bot[1], v->bot[2], v->bot[3]);
-    p_glUniform2f(p_glGetUniformLocation(P, "u_topx"), v->topx[0], v->topx[1]);
-    p_glUniform2f(p_glGetUniformLocation(P, "u_botx"), v->botx[0], v->botx[1]);
-    p_glUniform1f(p_glGetUniformLocation(P, "u_texw"), (float)(256 + 2 * g_wside));
-    p_glUniform1i(p_glGetUniformLocation(P, "u_front"), v->front);
-    p_glUniform1f(p_glGetUniformLocation(P, "u_alpha"), v->alpha > 0 ? v->alpha : 1.0f);
+    p_glUniform1i(uniform_at(P, "u_src"), 0);
+    p_glUniform1i(uniform_at(P, "u_src_linear"), ghost);
+    p_glUniform2f(uniform_at(P, "u_win"), (float)v->win_w, (float)v->win_h);
+    p_glUniform3fv(uniform_at(P, "u_view"), 1, (const float[3]){ v->ox, v->oy, v->sc });
+    p_glUniform2f(uniform_at(P, "u_canvas"), v->cw, v->ch);
+    p_glUniform2f(uniform_at(P, "u_bclip"), v->bclip[0], v->bclip[1]);
+    p_glUniform4f(uniform_at(P, "u_top"), v->top[0], v->top[1], v->top[2], v->top[3]);
+    p_glUniform4f(uniform_at(P, "u_bot"), v->bot[0], v->bot[1], v->bot[2], v->bot[3]);
+    p_glUniform2f(uniform_at(P, "u_topx"), v->topx[0], v->topx[1]);
+    p_glUniform2f(uniform_at(P, "u_botx"), v->botx[0], v->botx[1]);
+    p_glUniform1f(uniform_at(P, "u_texw"), (float)(256 + 2 * g_wside));
+    p_glUniform1i(uniform_at(P, "u_front"), v->front);
+    p_glUniform1f(uniform_at(P, "u_alpha"), v->alpha > 0 ? v->alpha : 1.0f);
     {   /* the console's windows: upper and lower, wherever each screen is shown */
         const float* up = v->top[1] <= v->bot[1] ? v->top : v->bot, *lo = up == v->top ? v->bot : v->top;
-        p_glUniform4f(p_glGetUniformLocation(P, "u_ctop"), up[0], up[1], up[2], up[3]);
-        p_glUniform4f(p_glGetUniformLocation(P, "u_cbot"), lo[0], lo[1], lo[2], lo[3]);
+        p_glUniform4f(uniform_at(P, "u_ctop"), up[0], up[1], up[2], up[3]);
+        p_glUniform4f(uniform_at(P, "u_cbot"), lo[0], lo[1], lo[2], lo[3]);
     }
-    p_glUniform1i(p_glGetUniformLocation(P, "u_lcd"), v->lcd);
-    p_glUniform1i(p_glGetUniformLocation(P, "u_lcdcolor"), v->lcd_color);
-    p_glUniform1i(p_glGetUniformLocation(P, "u_grid"), v->grid);
-    p_glUniform1f(p_glGetUniformLocation(P, "u_backlight"), v->backlight);
-    p_glUniform1i(p_glGetUniformLocation(P, "u_shell"), v->shell);
-    p_glUniform3fv(p_glGetUniformLocation(P, "u_lid"), 1, v->lid);
-    p_glUniform3fv(p_glGetUniformLocation(P, "u_base"), 1, v->base);
-    p_glUniform3fv(p_glGetUniformLocation(P, "u_btn"), 1, v->btn);
-    p_glUniform3fv(p_glGetUniformLocation(P, "u_hinge"), 1, v->hinge);
+    p_glUniform1i(uniform_at(P, "u_lcd"), v->lcd);
+    p_glUniform1i(uniform_at(P, "u_lcdcolor"), v->lcd_color);
+    p_glUniform1i(uniform_at(P, "u_grid"), v->grid);
+    p_glUniform1f(uniform_at(P, "u_backlight"), v->backlight);
+    p_glUniform1i(uniform_at(P, "u_shell"), v->shell);
+    p_glUniform3fv(uniform_at(P, "u_lid"), 1, v->lid);
+    p_glUniform3fv(uniform_at(P, "u_base"), 1, v->base);
+    p_glUniform3fv(uniform_at(P, "u_btn"), 1, v->btn);
+    p_glUniform3fv(uniform_at(P, "u_hinge"), 1, v->hinge);
     int skin = v->shell && v->skin && skin_tex;
-    p_glUniform1i(p_glGetUniformLocation(P, "u_skinmode"), skin);
-    p_glUniform1i(p_glGetUniformLocation(P, "u_skintex"), 1);
+    p_glUniform1i(uniform_at(P, "u_skinmode"), skin);
+    p_glUniform1i(uniform_at(P, "u_skintex"), 1);
     if (skin) {
         p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, skin_tex);
-        p_glUniform2f(p_glGetUniformLocation(P, "u_skinscale"), v->skin_k / (float)skin_w, v->skin_k / (float)skin_h);
+        p_glUniform2f(uniform_at(P, "u_skinscale"), v->skin_k / (float)skin_w, v->skin_k / (float)skin_h);
         p_glActiveTexture(GL_TEXTURE0);
     }
     {   int bi = v->bd_which >= 0 && v->bd_which < GL_MAX_BACKDROPS ? v->bd_which : 0;
         int bd = bd_tex[bi] && (v->bd_alpha > 0 || v->bd_white > 0) && v->bd[2] > 0 && v->bd[3] > 0;
-        p_glUniform1i(p_glGetUniformLocation(P, "u_fillon"), v->fill_on);
-        p_glUniform1i(p_glGetUniformLocation(P, "u_bdtex"), 2);
-        p_glUniform1f(p_glGetUniformLocation(P, "u_bdalpha"), bd ? v->bd_alpha : 0.0f);
-        p_glUniform1f(p_glGetUniformLocation(P, "u_bdwhite"), bd ? v->bd_white : 0.0f);
-        p_glUniform2f(p_glGetUniformLocation(P, "u_bdalpha2"), v->bd_alpha2[0], v->bd_alpha2[1]);
-        p_glUniform2f(p_glGetUniformLocation(P, "u_bdwhite2"), v->bd_white2[0], v->bd_white2[1]);
-        p_glUniform1f(p_glGetUniformLocation(P, "u_bdpix"), bd ? v->bd_pix : 0.0f);
-        p_glUniform4f(p_glGetUniformLocation(P, "u_bdscr"), v->bd_scr[0], v->bd_scr[1], v->bd_scr[2], v->bd_scr[3]);
+        p_glUniform1i(uniform_at(P, "u_fillon"), v->fill_on);
+        p_glUniform1i(uniform_at(P, "u_bdtex"), 2);
+        p_glUniform1f(uniform_at(P, "u_bdalpha"), bd ? v->bd_alpha : 0.0f);
+        p_glUniform1f(uniform_at(P, "u_bdwhite"), bd ? v->bd_white : 0.0f);
+        p_glUniform2f(uniform_at(P, "u_bdalpha2"), v->bd_alpha2[0], v->bd_alpha2[1]);
+        p_glUniform2f(uniform_at(P, "u_bdwhite2"), v->bd_white2[0], v->bd_white2[1]);
+        p_glUniform1f(uniform_at(P, "u_bdpix"), bd ? v->bd_pix : 0.0f);
+        p_glUniform4f(uniform_at(P, "u_bdscr"), v->bd_scr[0], v->bd_scr[1], v->bd_scr[2], v->bd_scr[3]);
         if (bd) {
-            p_glUniform4f(p_glGetUniformLocation(P, "u_bdrect"), v->bd[0], v->bd[1], v->bd[2], v->bd[3]);
+            p_glUniform4f(uniform_at(P, "u_bdrect"), v->bd[0], v->bd[1], v->bd[2], v->bd[3]);
             p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, bd_tex[bi]); p_glBindSampler(2, 0);
             p_glActiveTexture(GL_TEXTURE0);
         }
     }
-    p_glUniform4f(p_glGetUniformLocation(P, "u_rect"), -1, -1, 2, 2);
-    p_glUniform4f(p_glGetUniformLocation(P, "u_uv"), 0, 0, 1, 1);
+    p_glUniform4f(uniform_at(P, "u_rect"), -1, -1, 2, 2);
+    p_glUniform4f(uniform_at(P, "u_uv"), 0, 0, 1, 1);
     p_glBindVertexArray(vao_quad);
     p_glDrawArrays(GL_TRIANGLES, 0, 6);
     if (v->npiece) draw_pieces(v, final_tex);
@@ -3030,9 +3144,9 @@ void gl_present(const GlPresent* v) {
         p_glEnable(GL_BLEND); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         p_glUseProgram(prog_ff);
         float W = (float)v->win_w, H = (float)v->win_h;
-        p_glUniform4f(p_glGetUniformLocation(prog_ff, "u_rect"), v->badge[0] / W * 2 - 1, 1 - (v->badge[1] + v->badge[3]) / H * 2,
+        p_glUniform4f(uniform_at(prog_ff, "u_rect"), v->badge[0] / W * 2 - 1, 1 - (v->badge[1] + v->badge[3]) / H * 2,
                       v->badge[2] / W * 2, v->badge[3] / H * 2);
-        p_glUniform4f(p_glGetUniformLocation(prog_ff, "u_uv"), 0, 0, 1, 1);
+        p_glUniform4f(uniform_at(prog_ff, "u_uv"), 0, 0, 1, 1);
         p_glDrawArrays(GL_TRIANGLES, 0, 6);
         p_glDisable(GL_BLEND);
     }
@@ -3045,10 +3159,10 @@ void gl_present(const GlPresent* v) {
         p_glEnable(GL_BLEND); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         p_glUseProgram(prog_ovl);
         p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex); p_glBindSampler(0, 0);
-        p_glUniform1i(p_glGetUniformLocation(prog_ovl, "u_src"), 0);
-        p_glUniform4f(p_glGetUniformLocation(prog_ovl, "u_rect"), r[0] / W * 2 - 1, 1 - (r[1] + r[3]) / H * 2,
+        p_glUniform1i(uniform_at(prog_ovl, "u_src"), 0);
+        p_glUniform4f(uniform_at(prog_ovl, "u_rect"), r[0] / W * 2 - 1, 1 - (r[1] + r[3]) / H * 2,
                       r[2] / W * 2, r[3] / H * 2);
-        p_glUniform4f(p_glGetUniformLocation(prog_ovl, "u_uv"), 0, 1, 1, -1);   /* (rows top-down) */
+        p_glUniform4f(uniform_at(prog_ovl, "u_uv"), 0, 1, 1, -1);   /* (rows top-down) */
         p_glBindVertexArray(vao_quad);
         p_glDrawArrays(GL_TRIANGLES, 0, 6);
         p_glDisable(GL_BLEND);
@@ -3058,10 +3172,10 @@ void gl_present(const GlPresent* v) {
         p_glEnable(GL_BLEND); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         p_glUseProgram(prog_ovl);
         p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, chat_tex); p_glBindSampler(0, 0);
-        p_glUniform1i(p_glGetUniformLocation(prog_ovl, "u_src"), 0);
-        p_glUniform4f(p_glGetUniformLocation(prog_ovl, "u_rect"), v->chat[0] / W * 2 - 1, 1 - (v->chat[1] + v->chat[3]) / H * 2,
+        p_glUniform1i(uniform_at(prog_ovl, "u_src"), 0);
+        p_glUniform4f(uniform_at(prog_ovl, "u_rect"), v->chat[0] / W * 2 - 1, 1 - (v->chat[1] + v->chat[3]) / H * 2,
                       v->chat[2] / W * 2, v->chat[3] / H * 2);
-        p_glUniform4f(p_glGetUniformLocation(prog_ovl, "u_uv"), 0, 1, 1, -1);   /* (rows top-down) */
+        p_glUniform4f(uniform_at(prog_ovl, "u_uv"), 0, 1, 1, -1);   /* (rows top-down) */
         p_glBindVertexArray(vao_quad);
         p_glDrawArrays(GL_TRIANGLES, 0, 6);
         p_glDisable(GL_BLEND);
@@ -3072,9 +3186,9 @@ static void present_menu_layer(const GlPresent* v) {
         p_glEnable(GL_BLEND); p_glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD); p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         p_glUseProgram(prog_ovl);
         p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, ovl_tex); p_glBindSampler(0, 0);
-        p_glUniform1i(p_glGetUniformLocation(prog_ovl, "u_src"), 0);
-        p_glUniform4f(p_glGetUniformLocation(prog_ovl, "u_rect"), -1, -1, 2, 2);
-        p_glUniform4f(p_glGetUniformLocation(prog_ovl, "u_uv"), 0, 1, 1, -1);   /* (rows top-down) */
+        p_glUniform1i(uniform_at(prog_ovl, "u_src"), 0);
+        p_glUniform4f(uniform_at(prog_ovl, "u_rect"), -1, -1, 2, 2);
+        p_glUniform4f(uniform_at(prog_ovl, "u_uv"), 0, 1, 1, -1);   /* (rows top-down) */
         p_glBindVertexArray(vao_quad);
         p_glDrawArrays(GL_TRIANGLES, 0, 6);
         p_glDisable(GL_BLEND);
